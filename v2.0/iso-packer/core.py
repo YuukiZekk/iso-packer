@@ -13,7 +13,6 @@ DEFAULT_CONFIG = {
     "min_free_space_gb": 5,
     "enabled": True,
     "cd2_transfer_enabled": True,
-    "cd2_wait_upload_complete": True,
     "cd2_upload_manual_paused": False,
     "cd2_upload_manual_until": "",
     "cd2_upload_schedule_enabled": True,

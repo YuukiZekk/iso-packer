@@ -240,7 +240,6 @@ def verify_static_contracts() -> None:
         'id="cd2_remote_source_dirs_text"',
         "下载目录",
         "封装后转存到 CD2 目录",
-        "监控 CloudDrive 上传队列",
         'name="cd2_path_aliases_text"',
         'name="cd2_refresh_after_transfer"',
         "data-settings-reset",
@@ -635,7 +634,6 @@ def verify_legacy_config_migration(appmod, data_dir: Path) -> None:
         **isolated_runtime_paths(data_dir),
         "enabled": True,
         "cd2_transfer_enabled": False,
-        "cd2_wait_upload_complete": False,
     }
     (data_dir / "config.json").write_text(json.dumps(legacy_config, ensure_ascii=False, indent=2), encoding="utf-8")
     migrated = appmod.load_config()
@@ -643,10 +641,8 @@ def verify_legacy_config_migration(appmod, data_dir: Path) -> None:
         require(migrated.get(key) == expected, f"migration escaped the isolated {key}: {migrated.get(key)}")
     require(migrated.get("config_schema_version") == appmod.DEFAULT_CONFIG["config_schema_version"], "legacy config version was not migrated")
     require(migrated.get("cd2_transfer_enabled") is True, "legacy cd2_transfer_enabled should migrate to true")
-    require(migrated.get("cd2_wait_upload_complete") is True, "legacy cd2_wait_upload_complete should migrate to true")
     saved = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
     require(saved.get("cd2_transfer_enabled") is True, "migrated cd2_transfer_enabled was not saved")
-    require(saved.get("cd2_wait_upload_complete") is True, "migrated cd2_wait_upload_complete was not saved")
 
 
 def save_test_settings(client, data_dir: Path) -> None:
@@ -849,7 +845,6 @@ def run_smoke(keep: bool = False) -> Path:
     try:
         appmod = import_app(data_dir)
         require(appmod.DEFAULT_CONFIG.get("cd2_transfer_enabled") is True, "cd2_transfer_enabled default should be true")
-        require(appmod.DEFAULT_CONFIG.get("cd2_wait_upload_complete") is True, "cd2_wait_upload_complete default should be true")
         releases = appmod.release_calendar_items()
         require(isinstance(releases, list) and len(releases) >= 6, "home release calendar should expose cached items")
         for field in (

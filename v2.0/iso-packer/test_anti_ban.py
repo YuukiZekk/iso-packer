@@ -35,7 +35,7 @@ class AntiBanUploadTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.cfg = copy.deepcopy(app.DEFAULT_CONFIG)
         self.cfg.update({
-            "enabled": True, "cd2_transfer_enabled": True, "cd2_wait_upload_complete": True,
+            "enabled": True, "cd2_transfer_enabled": True,
             "cd2_upload_schedule_enabled": False,
             "cd2_mount_root": str(self.root / "cloud"), "cd2_target_dir": str(self.root / "cloud" / "mkiso"),
             "cd2_path_aliases": [{"local": str(self.root / "cloud"), "remote": "/115"}],
@@ -55,7 +55,6 @@ class AntiBanUploadTests(unittest.TestCase):
         self.assertIsNone(app.previous_upload_pending(self.cfg))
         self.waiting_upload()
         self.assertEqual(app.previous_upload_pending(self.cfg), "/cloud/mkiso/First.iso")
-        self.assertIsNone(app.previous_upload_pending(dict(self.cfg, cd2_wait_upload_complete=False)))
 
     def test_scan_does_not_start_a_second_disc_while_one_is_uploading(self):
         self.waiting_upload()

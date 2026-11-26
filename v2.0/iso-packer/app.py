@@ -1111,7 +1111,6 @@ def migrate_config_schema(cfg: Dict, raw: Dict) -> bool:
     changed = False
     if raw_version < 2:
         cfg["cd2_transfer_enabled"] = True
-        cfg["cd2_wait_upload_complete"] = True
         changed = True
     if raw_version < 3:
         # Custom daily windows were replaced by the NAS rapid-upload schedule.
@@ -3986,8 +3985,6 @@ def cloud_iso_matches(cfg: Dict, target: str, expected_size: int) -> tuple[Optio
 
 
 def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[Dict]) -> None:
-    if not cfg.get("cd2_wait_upload_complete"):
-        return
     now_value = now()
     connected = bool((cd2_status or {}).get("connected"))
     wait_error = (cd2_status or {}).get("human") or (cd2_status or {}).get("last_error") or "等待连接 CloudDrive2"
@@ -5390,14 +5387,13 @@ def transfer_iso_to_mount(target: Path, cfg: Dict) -> Optional[Path]:
     if not is_strict_iso_path(target):
         log(f"拒绝向 CloudDrive2 转存非 ISO 文件: {target}")
         return None
-    if cfg.get("cd2_wait_upload_complete"):
-        with cd2_push_lock:
-            push_ready = cd2_push_listener.get("ready_event")
-            push_thread = cd2_push_listener.get("thread")
-            same_listener = cd2_push_listener.get("config_key") == cd2_client_key_from_cfg(cfg)
-        if push_thread is not None and push_thread.is_alive() and same_listener and push_ready is not None and not push_ready.wait(8):
-            log("CD2 PushMessage 尚未收到服务端首帧，保留本机 ISO，等待重试转存")
-            return None
+    with cd2_push_lock:
+        push_ready = cd2_push_listener.get("ready_event")
+        push_thread = cd2_push_listener.get("thread")
+        same_listener = cd2_push_listener.get("config_key") == cd2_client_key_from_cfg(cfg)
+    if push_thread is not None and push_thread.is_alive() and same_listener and push_ready is not None and not push_ready.wait(8):
+        log("CD2 PushMessage 尚未收到服务端首帧，保留本机 ISO，等待重试转存")
+        return None
     target_dir = resolve_cd2_target_dir(cfg)
     if not target_dir:
         return None
@@ -5410,14 +5406,7 @@ def transfer_iso_to_mount(target: Path, cfg: Dict) -> Optional[Path]:
     total = target.stat().st_size
     final_path = target_dir / target.name
     if final_path.exists() and cd2_transfer_target_is_complete(target, final_path):
-        try:
-            if not cfg.get("cd2_wait_upload_complete", True):
-                target.unlink()
-                log(f"CloudDrive2 目标目录已有同名且校验通过的 ISO，删除本机重复文件: {target}")
-            else:
-                log(f"CloudDrive2 目标目录已有同名且校验通过的 ISO，保留本机副本等待云端完成: {target}")
-        except Exception as exc:
-            log(f"CloudDrive2 目标目录已有同名且校验通过的 ISO，本机重复文件删除失败: {target} ({exc})")
+        log(f"CloudDrive2 目标目录已有同名且校验通过的 ISO，保留本机副本等待云端完成: {target}")
         maybe_refresh_cd2_after_transfer(cfg, final_path)
         return final_path
 
@@ -5427,17 +5416,13 @@ def transfer_iso_to_mount(target: Path, cfg: Dict) -> Optional[Path]:
 
     with lock:
         claim_source = str((state.get("active") or {}).get("source") or "")
-    if cfg.get("cd2_wait_upload_complete") and claim_source:
+    if claim_source:
         begin_cd2_upload_claim(Path(claim_source), final_path, cfg, total)
     log(f"开始转移到CloudDrive2挂载目录: {target} -> {final_path}")
     try:
         if not copy_iso_to_mount(target, final_path, total):
             return None
-        if not cfg.get("cd2_wait_upload_complete", True):
-            target.unlink()
-            log(f"CloudDrive2 转存完成，删除本机输出 ISO: {target}")
-        else:
-            log(f"CloudDrive2 转存完成，保留本机输出 ISO 等待云端完成: {target}")
+        log(f"CloudDrive2 转存完成，保留本机输出 ISO 等待云端完成: {target}")
         maybe_refresh_cd2_after_transfer(cfg, final_path)
         return final_path
     except UploadPaused:
@@ -5725,7 +5710,7 @@ def finish_process_item_success(
     cd2_upload_already_done: bool = False,
     local_output_target: Optional[Path] = None,
 ) -> None:
-    if cfg.get("cd2_transfer_enabled") and cfg.get("cd2_wait_upload_complete") and not cd2_upload_already_done:
+    if cfg.get("cd2_transfer_enabled") and not cd2_upload_already_done:
         with lock:
             existing_claim = (state.get("items", {}).get(str(source)) or {}).get("cd2_upload_claim") or {}
         if existing_claim.get("binding") != upload_control_binding(cfg) or not cd2_upload_claim_path_matches(existing_claim.get("target") or "", str(final_target), cfg):
@@ -5733,9 +5718,7 @@ def finish_process_item_success(
     with lock:
         item = state["items"].setdefault(str(source), {})
         if cfg.get("cd2_transfer_enabled"):
-            status = "transfer_done"
-            if cfg.get("cd2_wait_upload_complete") and not cd2_upload_already_done:
-                status = "waiting_cd2_upload"
+            status = "transfer_done" if cd2_upload_already_done else "waiting_cd2_upload"
         else:
             status = "done"
         finished_at = now()
@@ -5758,8 +5741,7 @@ def finish_process_item_success(
             update["error"] = "监控 CloudDrive 上传队列"
             item.pop("done_at", None)
             item.pop("finished_at", None)
-            if cfg.get("cd2_wait_upload_complete"):
-                update["delete_source_pending"] = True
+            update["delete_source_pending"] = True
         else:
             update["done_at"] = finished_at
             update["finished_at"] = finished_at
@@ -5977,7 +5959,7 @@ def _process_item(source: Path, cfg: Dict, ignore_cd2_tasks: bool = False) -> No
                     cd2_upload_already_done = bool(existing_upload and cd2_upload_done(existing_upload))
                     try:
                         if target.resolve() != existing_target.resolve() and (
-                            not cfg.get("cd2_wait_upload_complete", True) or cd2_upload_already_done
+                            cd2_upload_already_done
                         ):
                             target.unlink()
                             log(f"CD2 目标目录已有同名且校验通过的 ISO，删除本机重复文件: {target}")
@@ -6012,7 +5994,6 @@ def _process_item(source: Path, cfg: Dict, ignore_cd2_tasks: bool = False) -> No
             return
         defer_source_delete = bool(
             cfg.get("cd2_transfer_enabled")
-            and cfg.get("cd2_wait_upload_complete")
             and not cd2_upload_already_done
             and cfg.get("delete_source_after_success")
         )
@@ -6038,7 +6019,7 @@ def _process_item(source: Path, cfg: Dict, ignore_cd2_tasks: bool = False) -> No
 
 def previous_upload_pending(cfg: Dict) -> Optional[str]:
     """One ISO at a time: the next disc waits until CD2 confirms the last upload finished."""
-    if not (cfg.get("cd2_transfer_enabled") and cfg.get("cd2_wait_upload_complete")):
+    if not cfg.get("cd2_transfer_enabled"):
         return None
     with lock:
         return next((str(item.get("target") or source) for source, item in state.get("items", {}).items()
@@ -7602,7 +7583,6 @@ def finish_recovered_iso(source: Optional[Path], target: Path, cfg: Dict, active
 
     defer_source_delete = bool(
         cfg.get("cd2_transfer_enabled")
-        and cfg.get("cd2_wait_upload_complete")
         and cfg.get("delete_source_after_success")
     )
     delete_source_error = None if defer_source_delete else delete_source_if_configured(source, cfg, source_guard)
@@ -7617,7 +7597,6 @@ def finish_recovered_iso(source: Optional[Path], target: Path, cfg: Dict, active
         delete_source_error,
         local_output_target=local_output,
     )
-    cleanup_recovered_output_copy({**active, "output_target": str(owned_output)}, source, target, transfer.target, cfg)
     cleanup_replaced_iso_candidates(source, transfer.target)
     log(f"检测到上次中断时ISO已生成，已从中断点恢复: {transfer.target}")
     return True
@@ -7723,39 +7702,6 @@ def interrupted_recovery_candidates(active: Dict, source: Optional[Path], target
         for recovery_target in interrupted_recovery_targets(candidate, cfg):
             add_recovery_target(targets, seen, recovery_target)
     return targets
-
-
-def cleanup_recovered_output_copy(
-    active: Dict,
-    source: Optional[Path],
-    recovery_target: Path,
-    final_target: Path,
-    cfg: Dict,
-) -> None:
-    if not cfg.get("cd2_transfer_enabled"):
-        return
-    if cfg.get("cd2_wait_upload_complete", True) or upload_control_status(current_upload_control_config(cfg))["effective_paused"]:
-        return
-    target_dir = resolve_cd2_target_dir(cfg)
-    if not target_dir or not path_in_root(final_target, target_dir):
-        return
-    output_target = interrupted_output_target(active, source, recovery_target, cfg)
-    if not output_target or output_target == final_target or not output_target.exists():
-        return
-    output_dir = Path(cfg["output_dir"]).expanduser()
-    if output_target.suffix.lower() != ".iso" or not path_in_root(output_target, output_dir):
-        return
-    with lock:
-        provenance = copy.deepcopy((state.get("items", {}).get(str(source)) or {}).get("output_provenance") or {})
-    if (provenance.get("target") != str(output_target) or not provenance.get("target_identity")
-            or provenance["target_identity"] != cleanup_file_identity(output_target)):
-        log(f"恢复副本缺少一致的生成记录，已保留: {output_target}")
-        return
-    try:
-        output_target.unlink()
-        log(f"清理恢复后残留的输出目录ISO: {output_target}")
-    except Exception as exc:
-        log(f"清理恢复后残留的输出目录ISO失败 {output_target}: {exc}")
 
 
 def recover_interrupted_task(cfg: Optional[Dict] = None) -> None:
@@ -8128,7 +8074,6 @@ def settings():
     cfg["enabled"] = "enabled" in request.form
     cfg["delete_source_after_success"] = "delete_source_after_success" in request.form
     cfg["cd2_transfer_enabled"] = "cd2_transfer_enabled" in request.form
-    cfg["cd2_wait_upload_complete"] = "cd2_wait_upload_complete" in request.form
     cfg["cd2_require_mount"] = "cd2_require_mount" in request.form
     cfg["cd2_mount_root"] = request.form.get("cd2_mount_root", cfg.get("cd2_mount_root", "/CloudNAS/CloudDrive")).strip()
     cfg["cd2_target_dir"] = request.form.get("cd2_target_dir", cfg.get("cd2_target_dir", "/CloudNAS/CloudDrive/00-未整理/00-mkiso")).strip()

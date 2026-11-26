@@ -33,8 +33,7 @@ class LogicStateAuditTests(unittest.TestCase):
             "cd2_local_pull_dir": str(self.source.parent), "cd2_remote_pull_dest_dir": "/pull",
             "cd2_mount_root": str(self.root / "cloud"), "cd2_target_dir": str(self.target.parent),
             "cd2_path_aliases": [{"local": str(self.root / "cloud"), "remote": "/115"}],
-            "cd2_api_enabled": True, "cd2_api_password": "offline-test-password",
-            "cd2_wait_upload_complete": True, "delete_source_after_success": True,
+            "cd2_api_enabled": True, "cd2_api_password": "offline-test-password", "delete_source_after_success": True,
         })
         self.state = {"items": {}, "active": None, "events": [], "cd2": {}}
         for name, value in {

@@ -38,7 +38,6 @@ class CD2PushEvidenceAuditTests(unittest.TestCase):
             "cd2_api_enabled": True,
             "cd2_api_password": "fake-account-a",
             "cd2_path_aliases": [{"local": str(self.root / "cloud"), "remote": "/115"}],
-            "cd2_wait_upload_complete": True,
             "delete_source_after_success": True,
         })
         self.test_state = {"items": {}, "active": None, "events": [], "cd2": {}}

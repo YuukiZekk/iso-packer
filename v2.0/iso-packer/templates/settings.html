@@ -250,14 +250,6 @@
                     <span class="block mt-1 text-[10px] text-zinc-500">开启后，ISO 完成封装后会转存到上方配置的上传目录。</span>
                 </span>
             </label>
-            <label class="flex items-start gap-3 cursor-pointer rounded-xl border border-zinc-200 bg-zinc-50/70 p-3">
-                <input type="checkbox" name="cd2_wait_upload_complete" aria-label="监控 CloudDrive 上传队列" {% if config.cd2_wait_upload_complete %}checked{% endif %}
-                       class="mt-1 rounded bg-white border-zinc-200 accent-zinc-900 focus:ring-zinc-300 h-4 w-4">
-                <span>
-                    <span class="block font-semibold text-zinc-800">监控 CloudDrive 上传队列</span>
-                    <span class="block mt-1 text-[10px] text-zinc-500">开启后，转存完成后继续跟踪上传队列，确认完成后再结束任务。</span>
-                </span>
-            </label>
             {% if config.cd2_require_mount %}
             <input type="hidden" name="cd2_require_mount" value="1">
             {% endif %}

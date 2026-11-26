@@ -32,7 +32,6 @@ class UploadPauseBoundaryAuditTests(unittest.TestCase):
             "cd2_api_enabled": True,
             "cd2_api_password": "test-account-a",
             "cd2_transfer_enabled": True,
-            "cd2_wait_upload_complete": False,
             "cd2_upload_manual_paused": False,
             "cd2_upload_manual_until": "",
             "cd2_upload_schedule_enabled": False,
@@ -136,7 +135,6 @@ class UploadPauseBoundaryAuditTests(unittest.TestCase):
 
     def test_restart_recovery_retains_local_iso_until_cd2_reports_finished(self):
         source, output, cloud = self.seed_identical_outputs()
-        self.cfg["cd2_wait_upload_complete"] = True
         active = {"source": str(source), "target": str(cloud), "output_target": str(output)}
         with patch.object(app, "recovered_iso_is_usable", return_value=True), \
              patch.object(app, "validate_iso", return_value=True), \

@@ -33,7 +33,7 @@ class ArtifactOwnershipTests(unittest.TestCase):
         self.cfg.update(watch_dir=str(self.source.parent), output_dir=str(self.output),
                         cd2_mount_root=str(self.cloud), cd2_target_dir=str(self.cloud),
                         cd2_require_mount=False, cd2_transfer_enabled=True,
-                        cd2_wait_upload_complete=True, delete_source_after_success=True)
+                        delete_source_after_success=True)
         self.data = {'items': {}, 'active': None, 'events': [], 'cd2': {}}
         self.patches = ExitStack()
         self.addCleanup(self.patches.close)

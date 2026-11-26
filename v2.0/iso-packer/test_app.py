@@ -257,7 +257,7 @@ class RevisionRecoveryTests(unittest.TestCase):
                 "pack_iso": True,
             }
             cfg = dict(app.DEFAULT_CONFIG)
-            cfg.update({"cd2_wait_upload_complete": True, "delete_source_after_success": True})
+            cfg.update({"delete_source_after_success": True})
             app.check_waiting_cd2_uploads(cfg, {str(target): upload}, {"connected": True})
             self.assertEqual(app.state["items"][str(source)]["status"], "transfer_failed")
             self.assertTrue(source.exists())
@@ -277,7 +277,7 @@ class RevisionRecoveryTests(unittest.TestCase):
             local_output = base / "Movie.iso"
             local_output.write_bytes(b"keep until API Finish")
             target = base / "cloud" / "Movie.iso"
-            cfg = dict(app.DEFAULT_CONFIG, cd2_wait_upload_complete=True, delete_source_after_success=True)
+            cfg = dict(app.DEFAULT_CONFIG, delete_source_after_success=True)
             for enum in ("0", "1", "3", "4", "7", "unknown-future-enum"):
                 with self.subTest(enum=enum):
                     app.state["items"][str(source)] = {
@@ -466,7 +466,6 @@ class RevisionRecoveryTests(unittest.TestCase):
             cfg.update({
                 "output_dir": str(output_dir),
                 "cd2_transfer_enabled": True,
-                "cd2_wait_upload_complete": False,
                 "cd2_require_mount": False,
                 "cd2_target_dir": str(cd2_dir),
                 "delete_source_after_success": False,
@@ -487,7 +486,7 @@ class RevisionRecoveryTests(unittest.TestCase):
             app.process_item(source, cfg)
 
             self.assertEqual(transfer_calls, [target.resolve()])
-            self.assertEqual(app.state["items"][str(source)]["status"], "transfer_done")
+            self.assertEqual(app.state["items"][str(source)]["status"], "waiting_cd2_upload")
             self.assertTrue(app.state["items"][str(source)]["iso_reused"])
 
     def test_valid_existing_output_iso_without_cd2_is_marked_done(self) -> None:
@@ -536,7 +535,6 @@ class RevisionRecoveryTests(unittest.TestCase):
             cfg.update({
                 "output_dir": str(output_dir),
                 "cd2_transfer_enabled": True,
-                "cd2_wait_upload_complete": True,
                 "cd2_require_mount": False,
                 "cd2_target_dir": str(cd2_dir),
                 "delete_source_after_success": False,
@@ -650,8 +648,7 @@ class RevisionRecoveryTests(unittest.TestCase):
             app.record_output_provenance(source, target)
             cfg = dict(app.DEFAULT_CONFIG)
             cfg.update({
-                "output_dir": str(output_dir), "cd2_transfer_enabled": True,
-                "cd2_wait_upload_complete": True, "cd2_require_mount": False,
+                "output_dir": str(output_dir), "cd2_transfer_enabled": True, "cd2_require_mount": False,
                 "cd2_target_dir": str(cd2_dir), "delete_source_after_success": True,
             })
             app.fetch_cd2_uploads = lambda _cfg: ({str(existing_target): {
@@ -707,28 +704,6 @@ class RevisionRecoveryTests(unittest.TestCase):
             self.assertEqual(result, cd2_dir / target.name)
             self.assertEqual([path.name for path in cd2_dir.iterdir()], [target.name])
             self.assertTrue(target.exists())
-
-    def test_transfer_removes_local_iso_when_upload_wait_is_disabled(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir)
-            cd2_dir = base / "cd2"
-            cd2_dir.mkdir()
-            target = base / "Movie.2026.iso"
-            target.write_bytes(b"valid-iso")
-            cfg = dict(app.DEFAULT_CONFIG)
-            cfg.update({
-                "cd2_transfer_enabled": True,
-                "cd2_wait_upload_complete": False,
-                "cd2_require_mount": False,
-                "cd2_target_dir": str(cd2_dir),
-            })
-
-            app.validate_iso = lambda _target: True
-            result = app.transfer_iso_to_mount(target, cfg)
-
-            self.assertEqual(result, cd2_dir / target.name)
-            self.assertFalse(target.exists())
-            self.assertEqual([path.name for path in cd2_dir.iterdir()], [target.name])
 
     def test_cd2_target_must_stay_under_mounted_root(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -879,7 +854,6 @@ class RevisionRecoveryTests(unittest.TestCase):
                 "watch_dir": str(watch_dir),
                 "output_dir": str(output_dir),
                 "cd2_target_dir": str(target_dir),
-                "cd2_wait_upload_complete": True,
                 "delete_source_after_success": True,
             })
             app.state["items"][str(source)] = {
