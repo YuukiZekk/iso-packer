@@ -26,6 +26,10 @@ COPY v2.0/requirements.txt /app/requirements.txt
 COPY v2.0/iso-packer/VERSION /app/VERSION
 COPY v2.0/iso-packer/scripts/check_release.py /app/scripts/check_release.py
 RUN python /app/scripts/check_release.py --expect-version "$APP_VERSION"
+
+# 依赖先装，改源码时不用重装依赖
+RUN pip install --no-cache-dir -r /app/requirements.txt
+
 COPY v2.0/iso-packer/app.py /app/
 COPY v2.0/iso-packer/core.py /app/
 COPY v2.0/iso-packer/worker_runtime.py /app/
@@ -34,10 +38,7 @@ COPY v2.0/iso-packer/release_calendar_fetcher.py /app/
 COPY v2.0/iso-packer/data /app/data/
 COPY v2.0/iso-packer/templates /app/templates/
 COPY v2.0/iso-packer/static /app/static/
-COPY v2.0/iso-packer/scripts /app/scripts/
-
-# 安装 Python 依赖
-RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY v2.0/iso-packer/scripts/update_release_calendar.py /app/scripts/update_release_calendar.py
 
 # 创建数据目录
 RUN mkdir -p /data /watch /output /CloudNAS
