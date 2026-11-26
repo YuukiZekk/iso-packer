@@ -12,7 +12,6 @@ import stat as stat_module
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Optional
@@ -7461,147 +7460,6 @@ def cleanup_interrupted_output_partials(cfg: Dict) -> int:
     return removed
 
 
-def interrupted_partial_path(target: Path) -> Path:
-    return target.with_suffix(target.suffix + ".partial")
-
-
-def interrupted_cd2_final_path(target: Path, cfg: Dict) -> Optional[Path]:
-    if not cfg.get("cd2_transfer_enabled"):
-        return None
-    target_dir = resolve_cd2_target_dir(cfg)
-    if not target_dir:
-        return None
-    final_path = target_dir / target.name
-    return final_path if final_path.exists() else None
-
-
-def recovered_source_size(source: Optional[Path], target: Path) -> int:
-    if source and source.exists():
-        return size_of(source)
-    return target.stat().st_size if target.exists() else 0
-
-
-def remove_invalid_recovered_iso(target: Path) -> None:
-    try:
-        target.unlink()
-        log(f"上次中断留下的ISO校验失败，已删除并等待重新封装: {target}")
-    except Exception as exc:
-        log(f"上次中断留下的ISO校验失败但删除失败 {target}: {exc}")
-
-
-def recovered_iso_is_usable(target: Path) -> bool:
-    if not target.exists():
-        return False
-    if not validate_iso(target):
-        remove_invalid_recovered_iso(target)
-        return False
-    return True
-
-
-@dataclass
-class RecoveredTransfer:
-    target: Path
-    started_at: Optional[str]
-    finished_at: Optional[str]
-    ok: bool
-
-
-def recover_iso_transfer(
-    source: Path,
-    target: Path,
-    cfg: Dict,
-    active: Dict,
-    source_size: int,
-) -> RecoveredTransfer:
-    transfer_started_at = active.get("transfer_started_at")
-    transfer_finished_at = active.get("transfer_finished_at")
-    if not cfg.get("cd2_transfer_enabled"):
-        return RecoveredTransfer(target, transfer_started_at, transfer_finished_at, True)
-    try:
-        require_upload_allowed(cfg)
-    except UploadPaused as exc:
-        record_upload_window_wait(source, target, source_size, str(exc))
-        return RecoveredTransfer(target, transfer_started_at, transfer_finished_at, False)
-
-    target_dir = resolve_cd2_target_dir(cfg)
-    if target_dir and path_in_root(target, target_dir):
-        transfer_started_at = transfer_started_at or active.get("pack_finished_at") or now()
-        transfer_finished_at = transfer_finished_at or now()
-        return RecoveredTransfer(target, transfer_started_at, transfer_finished_at, True)
-
-    task_started_at = active.get("task_started_at") or active.get("started_at") or now()
-    transfer_started_at = mark_transfer_started(source, target, task_started_at)
-    try:
-        moved_target = transfer_iso_to_mount(target, cfg)
-    except UploadPaused as exc:
-        record_upload_window_wait(source, target, source_size, str(exc))
-        return RecoveredTransfer(target, transfer_started_at, now(), False)
-    transfer_finished_at = now()
-    if not moved_target:
-        record_transfer_failure(source, target, source_size, transfer_finished_at)
-        return RecoveredTransfer(target, transfer_started_at, transfer_finished_at, False)
-    return RecoveredTransfer(moved_target, transfer_started_at, transfer_finished_at, True)
-
-
-def finish_recovered_iso(source: Optional[Path], target: Path, cfg: Dict, active: Dict) -> bool:
-    if not target.exists():
-        return False
-    if not source:
-        log(f"检测到上次中断留下的完整ISO，但缺少源任务记录，保留文件等待人工处理: {target}")
-        return False
-
-    with lock:
-        item = state.get("items", {}).get(str(source)) or {}
-        provenance = copy.deepcopy(item.get("output_provenance") or {})
-        source_guard = copy.deepcopy(item.get("pack_source_guard") or active.get("pack_source_guard"))
-    owned_output = Path(provenance["target"]) if provenance.get("target") else None
-    if (not owned_output or not output_provenance_matches(source, owned_output)
-            or not source_guard_matches(source, source_guard)):
-        record_transfer_failure(source, target, size_of(source), now(), "recovery_unverified",
-                                "中断任务缺少与当前源目录一致的 ISO 生成记录，已保留源目录和 ISO，请人工核对")
-        return True
-    if target.resolve() != owned_output.resolve():
-        if not cd2_transfer_target_is_complete(owned_output, target):
-            record_transfer_failure(source, owned_output, size_of(source), now(), "target_exists",
-                                    f"恢复目标与已登记本机 ISO 不一致或无法确认，已保留全部文件，请人工核对: {target}")
-            return True
-    if not recovered_iso_is_usable(target):
-        return False
-
-    source_size = recovered_source_size(source, target)
-    local_output = owned_output
-    output_root = Path(str(cfg.get("output_dir") or DEFAULT_CONFIG["output_dir"])).expanduser()
-    if local_output and (local_output.suffix.lower() != ".iso" or not path_in_root(local_output, output_root)):
-        local_output = None
-    transfer = recover_iso_transfer(source, target, cfg, active, source_size)
-    if not transfer.ok:
-        return True
-
-    if not source_guard_matches(source, source_guard):
-        record_pack_failure(source, "源目录在恢复转存期间发生变化，已保留源目录和 ISO", "source_changed")
-        return True
-
-    defer_source_delete = bool(
-        cfg.get("cd2_transfer_enabled")
-        and cfg.get("delete_source_after_success")
-    )
-    delete_source_error = None if defer_source_delete else delete_source_if_configured(source, cfg, source_guard)
-    bind_replacement_cleanup(source, transfer.target)
-    finish_process_item_success(
-        source,
-        transfer.target,
-        source_size,
-        cfg,
-        transfer.started_at,
-        transfer.finished_at,
-        delete_source_error,
-        local_output_target=local_output,
-    )
-    cleanup_replaced_iso_candidates(source, transfer.target)
-    log(f"检测到上次中断时ISO已生成，已从中断点恢复: {transfer.target}")
-    return True
-
-
 def mark_interrupted_source_for_rescan(source: Optional[str]) -> bool:
     if not source or not Path(source).exists():
         return False
@@ -7629,100 +7487,11 @@ def pop_interrupted_active() -> Dict:
     return active
 
 
-def cleanup_interrupted_task_partial(target: Path) -> None:
-    partial = interrupted_partial_path(target)
-    try:
-        partial.unlink()
-        log(f"清理上次中断任务临时ISO: {partial}")
-    except FileNotFoundError:
-        pass
-    except Exception as exc:
-        log(f"清理上次中断任务临时ISO失败 {partial}: {exc}")
-
-
-def interrupted_recovery_targets(target: Path, cfg: Dict):
-    yield target
-    final_path = interrupted_cd2_final_path(target, cfg)
-    if final_path and final_path != target:
-        yield final_path
-
-
-def interrupted_existing_cd2_target(path: Optional[Path], cfg: Dict) -> Optional[Path]:
-    if not path or not cfg.get("cd2_transfer_enabled"):
-        return None
-    target_dir = resolve_cd2_target_dir(cfg)
-    if not target_dir:
-        return None
-    path = path.expanduser()
-    if path_in_root(path, target_dir):
-        return path if path.exists() else None
-    final_path = target_dir / path.name
-    return final_path if final_path.exists() else None
-
-
-def add_recovery_target(targets: list[Path], seen: set[str], path: Optional[Path]) -> None:
-    if not path:
-        return
-    try:
-        resolved_key = str(path.expanduser().resolve())
-    except Exception:
-        resolved_key = str(path.expanduser())
-    if resolved_key in seen:
-        return
-    seen.add(resolved_key)
-    targets.append(path.expanduser())
-
-
-def interrupted_output_target(active: Dict, source: Optional[Path], target: Optional[Path], cfg: Dict) -> Optional[Path]:
-    output_target = active.get("output_target") or active.get("original_target")
-    if output_target:
-        return Path(output_target).expanduser()
-    if target and target.name.endswith(".partial"):
-        return Path(str(target)[:-len(".partial")]).expanduser()
-    if not source:
-        return None
-    output_dir = Path(cfg["output_dir"]).expanduser()
-    if target and target.suffix.lower() == ".iso":
-        inferred = output_dir / target.name
-        if inferred.exists():
-            return inferred
-    inferred = output_dir / f"{safe_filename(source.name)}.iso"
-    return inferred if inferred.exists() else None
-
-
-def interrupted_recovery_candidates(active: Dict, source: Optional[Path], target: Optional[Path], cfg: Dict) -> list[Path]:
-    targets: list[Path] = []
-    seen: set[str] = set()
-    output_target = interrupted_output_target(active, source, target, cfg)
-    add_recovery_target(targets, seen, interrupted_existing_cd2_target(target, cfg))
-    add_recovery_target(targets, seen, interrupted_existing_cd2_target(output_target, cfg))
-    add_recovery_target(targets, seen, output_target)
-    add_recovery_target(targets, seen, target)
-    for candidate in list(targets):
-        for recovery_target in interrupted_recovery_targets(candidate, cfg):
-            add_recovery_target(targets, seen, recovery_target)
-    return targets
-
-
-def recover_interrupted_task(cfg: Optional[Dict] = None) -> None:
-    cfg = cfg or load_config()
+def recover_interrupted_task() -> None:
+    """A restart drops the half-done task; the normal scan reuses its ISO or the copy already in the cloud folder."""
     active = pop_interrupted_active()
-    if not active:
-        return
-
-    source_text = active.get("source")
-    target_text = active.get("target")
-    source = Path(source_text) if source_text else None
-    target = Path(target_text).expanduser() if target_text else None
-
-    if target:
-        cleanup_interrupted_task_partial(target)
-    for recovery_target in interrupted_recovery_candidates(active, source, target, cfg):
-        cleanup_interrupted_task_partial(recovery_target)
-        if finish_recovered_iso(source, recovery_target, cfg, active):
-            return
-
-    mark_interrupted_source_for_rescan(source_text)
+    if active:
+        mark_interrupted_source_for_rescan(active.get("source"))
 
 
 def process_worker_snapshot() -> Optional[Dict]:
@@ -7881,7 +7650,7 @@ def start_worker_once():
         for raw_path in (cfg["watch_dir"], cfg["output_dir"], cfg.get("cd2_local_pull_dir") or cfg["watch_dir"], cfg.get("cd2_mount_root") or DEFAULT_CONFIG["cd2_mount_root"]):
             Path(raw_path).expanduser().mkdir(parents=True, exist_ok=True)
         cleanup_interrupted_output_partials(cfg)
-        recover_interrupted_task(cfg)
+        recover_interrupted_task()
         t = threading.Thread(target=scanner_loop, daemon=True)
         t.start()
         worker_started = True

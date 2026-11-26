@@ -119,14 +119,18 @@ class ArtifactOwnershipTests(unittest.TestCase):
         self.assertTrue(self.old.exists())
         self.assertEqual(self.data['items'][str(self.source)].get('failure_code'), 'source_changed')
 
+    def restart_and_rescan(self, active):
+        self.data['active'] = active
+        app.recover_interrupted_task()
+        self.assertIsNone(self.data['active'])
+        app.process_item(self.source, self.cfg)
+
     def test_owned_local_iso_cannot_authorize_deleting_unowned_recovery_target(self):
         self.target.write_bytes(b'valid local ISO')
         app.record_output_provenance(self.source, self.target)
         cloud = self.cloud / self.target.name
         cloud.write_bytes(b'unrelated invalid ISO')
-        active = {'source': str(self.source), 'target': str(cloud), 'output_target': str(self.target)}
-        with patch.object(app, 'validate_iso', side_effect=lambda path: path == self.target):
-            app.finish_recovered_iso(self.source, cloud, self.cfg, active)
+        self.restart_and_rescan({'source': str(self.source), 'target': str(cloud), 'output_target': str(self.target)})
         self.assertTrue(cloud.exists())
         self.assertTrue(self.source.exists())
         self.assertTrue(self.target.exists())
@@ -134,11 +138,10 @@ class ArtifactOwnershipTests(unittest.TestCase):
 
     def test_legacy_recovery_without_provenance_preserves_source_and_iso(self):
         self.target.write_bytes(b'legacy ISO')
-        active = {'source': str(self.source), 'target': str(self.target)}
-        app.finish_recovered_iso(self.source, self.target, self.cfg, active)
+        self.restart_and_rescan({'source': str(self.source), 'target': str(self.target)})
         self.assertTrue(self.source.exists())
         self.assertTrue(self.target.exists())
-        self.assertEqual(self.data['items'][str(self.source)].get('failure_code'), 'recovery_unverified')
+        self.assertEqual(self.data['items'][str(self.source)].get('failure_code'), 'output_exists')
 
     def test_concurrent_preflight_cannot_clear_another_active_pack(self):
         entered, release = threading.Event(), threading.Event()
@@ -162,9 +165,11 @@ class ArtifactOwnershipTests(unittest.TestCase):
         self.assertEqual(self.data['items'][str(self.source)]['status'], 'waiting_cd2_upload')
 
     def test_cancelled_mid_pack_restart_without_final_iso_can_rescan(self):
-        active = {'source': str(self.source), 'target': str(self.target)}
-        self.assertFalse(app.finish_recovered_iso(self.source, self.target, self.cfg, active))
-        self.assertNotIn(str(self.source), self.data['items'])
+        self.data['active'] = {'source': str(self.source), 'target': str(self.target)}
+        app.recover_interrupted_task()
+        self.assertEqual(self.data['items'][str(self.source)]['status'], 'waiting_stable')
+        app.process_item(self.source, self.cfg)
+        self.assertEqual(self.data['items'][str(self.source)]['status'], 'waiting_cd2_upload')
 
     def test_manual_confirmation_cannot_finish_a_new_pack_generation(self):
         app.process_item(self.source, self.cfg)

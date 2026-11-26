@@ -133,14 +133,20 @@ class UploadPauseBoundaryAuditTests(unittest.TestCase):
         app.record_output_provenance(source, output)
         return source, output, cloud
 
+    def restart_and_rescan(self, source, active):
+        self.test_state["active"] = active
+        app.recover_interrupted_task()
+        self.assertIsNone(self.test_state["active"])
+        with patch.object(app, "validate_iso", return_value=True), \
+             patch.object(app, "fetch_cd2_uploads", return_value=({}, {"connected": False})), \
+             patch.object(app, "source_readiness_blocker", return_value=(None, None, None)), \
+             patch.object(app, "find_replacement_iso_candidates", return_value=[]), \
+             patch.object(app, "resolve_cd2_target_dir", return_value=Path(self.cfg["cd2_target_dir"])):
+            app.process_item(source, self.cfg)
+
     def test_restart_recovery_retains_local_iso_until_cd2_reports_finished(self):
         source, output, cloud = self.seed_identical_outputs()
-        active = {"source": str(source), "target": str(cloud), "output_target": str(output)}
-        with patch.object(app, "recovered_iso_is_usable", return_value=True), \
-             patch.object(app, "validate_iso", return_value=True), \
-             patch.object(app, "find_replacement_iso_candidates", return_value=[]), \
-             patch.object(app, "resolve_cd2_target_dir", return_value=cloud.parent):
-            self.assertTrue(app.finish_recovered_iso(source, cloud, self.cfg, active))
+        self.restart_and_rescan(source, {"source": str(source), "target": str(cloud), "output_target": str(output)})
         item = self.test_state["items"][str(source)]
         self.assertEqual(item["status"], "waiting_cd2_upload")
         self.assertTrue(source.exists())
@@ -150,12 +156,7 @@ class UploadPauseBoundaryAuditTests(unittest.TestCase):
     def test_restart_same_name_different_iso_cannot_delete_source_or_local_output(self):
         source, output, cloud = self.seed_identical_outputs()
         cloud.write_bytes(b"x" * (output.stat().st_size + 1))
-        active = {"source": str(source), "target": str(cloud), "output_target": str(output)}
-        with patch.object(app, "recovered_iso_is_usable", return_value=True), \
-             patch.object(app, "validate_iso", return_value=True), \
-             patch.object(app, "find_replacement_iso_candidates", return_value=[]), \
-             patch.object(app, "resolve_cd2_target_dir", return_value=cloud.parent):
-            app.finish_recovered_iso(source, cloud, self.cfg, active)
+        self.restart_and_rescan(source, {"source": str(source), "target": str(cloud), "output_target": str(output)})
         self.assertTrue(source.exists(), "A different cloud ISO must never authorize deleting this source")
         self.assertTrue(output.exists(), "Recovery must retain the actual local output on a same-name conflict")
         item = self.test_state["items"][str(source)]
@@ -187,7 +188,7 @@ class UploadPauseBoundaryAuditTests(unittest.TestCase):
              patch.object(app, "set_app_secret"), patch.object(app, "load_state"), \
              patch.object(app, "env_flag_enabled", return_value=False), \
              patch.object(app, "cleanup_interrupted_output_partials"), \
-             patch.object(app, "recover_interrupted_task", side_effect=lambda _cfg: recovered.__setitem__(0, True)), \
+             patch.object(app, "recover_interrupted_task", side_effect=lambda: recovered.__setitem__(0, True)), \
              patch.object(app, "start_cd2_push_listener"), \
              patch.object(app, "reconcile_upload_control", return_value={"effective_paused": False}), \
              patch.object(app, "process_item", side_effect=lambda *_args: resumed_after_recovery.append(recovered[0])), \

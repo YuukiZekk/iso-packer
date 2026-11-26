@@ -124,7 +124,7 @@ class CD2PushIntegrationTests(unittest.TestCase):
 
     def test_normal_startup_subscribes_after_state_load_and_before_recovery(self):
         order = []
-        with patch.dict(os.environ, {"ISO_PACKER_DISABLE_WORKER": "0"}), patch.object(app, "load_config", return_value=self.cfg), patch.object(app, "load_state", side_effect=lambda: order.append("load")), patch.object(app, "start_upload_control_once"), patch.object(app, "start_cd2_push_listener", side_effect=lambda _cfg: order.append("subscribe")), patch.object(app, "cleanup_interrupted_output_partials"), patch.object(app, "recover_interrupted_task", side_effect=lambda _cfg: order.append("recover")), patch.object(app.threading, "Thread"):
+        with patch.dict(os.environ, {"ISO_PACKER_DISABLE_WORKER": "0"}), patch.object(app, "load_config", return_value=self.cfg), patch.object(app, "load_state", side_effect=lambda: order.append("load")), patch.object(app, "start_upload_control_once"), patch.object(app, "start_cd2_push_listener", side_effect=lambda _cfg: order.append("subscribe")), patch.object(app, "cleanup_interrupted_output_partials"), patch.object(app, "recover_interrupted_task", side_effect=lambda: order.append("recover")), patch.object(app.threading, "Thread"):
             app.start_worker_once()
         self.assertEqual(order, ["load", "subscribe", "recover"])
 
