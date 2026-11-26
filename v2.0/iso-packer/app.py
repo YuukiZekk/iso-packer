@@ -8,7 +8,6 @@ import re
 import shutil
 import secrets
 import signal
-import stat as stat_module
 import subprocess
 import threading
 import time
@@ -468,45 +467,22 @@ def reject_file_operation_links(path: Path) -> None:
             raise ValueError("文件操作不支持符号链接或包含符号链接的路径")
 
 
-def file_operation_identity(path: Path, content: bool = False) -> Dict:
-    value = path.lstat()
-    result = {name: int(getattr(value, name)) for name in ("st_dev", "st_ino", "st_mode")}
-    if content and (stat_module.S_ISREG(value.st_mode) or stat_module.S_ISDIR(value.st_mode)):
-        result.update(st_size=value.st_size, st_mtime_ns=value.st_mtime_ns, st_ctime_ns=value.st_ctime_ns)
-    return result
-
-
 def file_operation_path_guard(path: Path, root: Path, source: bool = False) -> Dict:
     reject_file_operation_links(path)
     root = root.resolve()
     if not path_in_root(path, root):
         raise ValueError("文件操作路径已越过授权根目录")
-    parents = []
-    current = path.parent if source else path
-    while True:
-        if current.exists():
-            if not current.is_dir():
-                raise ValueError("文件操作目标父路径不是目录")
-            parents.append({"path": str(current), "identity": file_operation_identity(current)})
-        if current == root:
-            break
-        if current.parent == current or not path_in_root(current, root):
-            raise ValueError("文件操作路径已越过授权根目录")
-        current = current.parent
-    return {"path": str(path), "root": str(root), "parents": parents,
-            "identity": file_operation_identity(path, content=True) if source else None}
+    return {"path": str(path), "root": str(root), "identity": cleanup_file_identity(path) if source else None}
 
 
 def verify_file_operation_guard(guard: Dict, cfg: Dict, source: bool = False) -> Path:
+    """The background task re-checks the root, and that a source is still the entry the user chose."""
     path, root = Path(guard["path"]), Path(guard["root"])
     reject_file_operation_links(path)
     allowed_roots = file_browser_roots_from_config(cfg).values() if source else file_operation_destination_roots(cfg)
     if not any(root == candidate.resolve() for candidate in allowed_roots) or not path_in_root(path, root):
         raise ValueError("文件操作授权根目录已改变，请重新选择")
-    for parent in guard["parents"]:
-        if file_operation_identity(Path(parent["path"])) != parent["identity"]:
-            raise ValueError("文件操作父目录已改变，请重新选择")
-    if source and file_operation_identity(path, content=True) != guard["identity"]:
+    if source and cleanup_file_identity(path) != guard["identity"]:
         raise ValueError("源文件或目录已改变，请重新选择")
     return path
 
@@ -578,22 +554,20 @@ def exclusive_file_operation_copy(source, target):
     reject_file_operation_links(source)
     reject_file_operation_links(target)
     mount = Path(str(cfg.get("cd2_mount_root") or DEFAULT_CONFIG["cd2_mount_root"]))
-    created_identity = None
+    created = False
     try:
         # Writing into the mount starts an upload; check the pause once before
         # creating the file, never halfway (see copy_iso_to_mount).
         if path_in_root(target, mount):
             require_upload_allowed(current_upload_control_config(cfg))
         with source.open("rb") as src, target.open("xb") as dst:
-            created_identity = file_operation_identity(target)
+            created = True
             shutil.copyfileobj(src, dst, 16 * 1024 * 1024)
         shutil.copystat(source, target)
     except Exception:
-        if created_identity is not None:
+        if created:
             try:
-                current_identity = file_operation_identity(target)
-                if all(current_identity[key] == created_identity[key] for key in ("st_dev", "st_ino")):
-                    target.unlink()
+                target.unlink()
             except OSError:
                 pass
         raise
@@ -3776,61 +3750,10 @@ def cd2_upload_claim_path_matches(path: str, target: str, cfg: Dict) -> bool:
                 {value.casefold() for value in upload_lookup_keys(target, cfg)})
 
 
-def windows_file_change_time_ns(path: Path) -> Optional[int]:
-    """Read NTFS change time without opening or reading the file contents."""
-    if os.name != "nt":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class FileBasicInfo(ctypes.Structure):
-            _fields_ = [
-                ("CreationTime", ctypes.c_longlong),
-                ("LastAccessTime", ctypes.c_longlong),
-                ("LastWriteTime", ctypes.c_longlong),
-                ("ChangeTime", ctypes.c_longlong),
-                ("FileAttributes", wintypes.DWORD),
-            ]
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        create_file = kernel32.CreateFileW
-        create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                               wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-        create_file.restype = wintypes.HANDLE
-        get_info = kernel32.GetFileInformationByHandleEx
-        get_info.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
-        get_info.restype = wintypes.BOOL
-        close_handle = kernel32.CloseHandle
-        close_handle.argtypes = [wintypes.HANDLE]
-        close_handle.restype = wintypes.BOOL
-        # FILE_READ_ATTRIBUTES, all sharing modes, OPEN_EXISTING and
-        # FILE_FLAG_BACKUP_SEMANTICS also support source directories.
-        handle = create_file(str(path), 0x80, 0x7, None, 3, 0x02000000, None)
-        if handle in (None, ctypes.c_void_p(-1).value):
-            return None
-        try:
-            info = FileBasicInfo()
-            if not get_info(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
-                return None
-            # FILE_BASIC_INFO.ChangeTime uses 100ns ticks since 1601.
-            return (info.ChangeTime - 116444736000000000) * 100 if info.ChangeTime > 116444736000000000 else None
-        finally:
-            close_handle(handle)
-    except (AttributeError, ImportError, OSError, ValueError):
-        return None
-
-
 def cleanup_file_identity(path: Path) -> Optional[Dict]:
     try:
         value = path.stat()
-        # Windows st_ctime is creation time, so use FILE_BASIC_INFO.ChangeTime
-        # to detect same-size overwrites that preserve the modification time.
-        change_time = windows_file_change_time_ns(path) if os.name == "nt" else value.st_ctime_ns
-        if change_time is None or int(change_time) <= 0:
-            return None
-        return {**{name: int(getattr(value, name)) for name in ("st_dev", "st_ino", "st_size", "st_mtime_ns")},
-                "st_ctime_ns": int(change_time)}
+        return {name: int(getattr(value, name)) for name in ("st_dev", "st_ino", "st_size", "st_mtime_ns")}
     except (AttributeError, OSError, TypeError, ValueError):
         return None
 
@@ -4706,13 +4629,8 @@ def tree_signature(path: Path) -> Optional[Dict]:
         nonlocal latest_mtime
         value = entry.stat()
         latest_mtime = max(latest_mtime, value.st_mtime_ns)
-        change_time = windows_file_change_time_ns(entry) if os.name == "nt" else value.st_ctime_ns
-        if change_time is None or change_time <= 0:
-            raise OSError("文件变更时间暂不可读")
         # The maximum mtime alone misses edits beneath a future-dated file.
-        # Exclude atime: reading the source while packing must not change it.
-        metadata = [relative, value.st_mode, value.st_dev, value.st_ino,
-                    value.st_size, value.st_mtime_ns, change_time]
+        metadata = [relative, value.st_size, value.st_mtime_ns]
         digest.update(json.dumps(metadata, ensure_ascii=True).encode("utf-8"))
         digest.update(b"\n")
 
