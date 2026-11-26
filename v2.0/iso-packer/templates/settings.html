@@ -166,11 +166,6 @@
                        class="rounded bg-zinc-50 border-zinc-200 accent-zinc-900 focus:ring-zinc-300 h-4 w-4">
                 <span class="font-semibold text-zinc-700">启用目录刷新</span>
             </label>
-            <label class="flex min-h-11 items-center gap-2 rounded-xl border border-zinc-200 bg-white px-3 cursor-pointer">
-                <input type="checkbox" name="cd2_webhook_enabled" aria-label="启用 Webhook" {% if config.cd2_webhook_enabled %}checked{% endif %}
-                       class="rounded bg-zinc-50 border-zinc-200 accent-zinc-900 focus:ring-zinc-300 h-4 w-4">
-                <span class="font-semibold text-zinc-700">启用 Webhook</span>
-            </label>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div class="space-y-1.5 md:col-span-2">
@@ -196,11 +191,6 @@
             <div class="space-y-1.5">
                 <label id="cd2-secret-label" class="font-semibold text-zinc-700">CD2 API Token</label>
                 <input type="password" name="cd2_api_password" aria-label="CD2 API Token 或密码" placeholder="粘贴 API Token；留空则不修改" autocomplete="new-password"
-                       class="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 font-mono text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-4 focus:ring-zinc-900/[0.015] shadow-inner transition-all duration-150">
-            </div>
-            <div class="space-y-1.5">
-                <label class="font-semibold text-zinc-700">Webhook 密钥</label>
-                <input type="password" name="cd2_webhook_secret" aria-label="Webhook 密钥" placeholder="可选；留空则不修改" autocomplete="new-password"
                        class="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 font-mono text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-4 focus:ring-zinc-900/[0.015] shadow-inner transition-all duration-150">
             </div>
         </div>
@@ -310,17 +300,12 @@
         <summary class="settings-card-summary">
             <div>
                 <h3 class="!border-b-0 !pb-0">高级同步参数</h3>
-                <p class="mt-2 text-[11px] font-medium text-zinc-500">默认不用调整；只有上传队列确认或 Webhook 刷新异常时再展开。</p>
+                <p class="mt-2 text-[11px] font-medium text-zinc-500">默认不用调整；只有上传状态读取或目录刷新异常时再展开。</p>
             </div>
             <span class="settings-toggle"><span class="when-closed">展开</span><span class="when-open">收起</span></span>
         </summary>
         <div class="settings-card-body space-y-4">
         <div class="flex gap-4 flex-wrap border-t border-zinc-100 pt-4">
-            <label class="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" name="cd2_refresh_after_source_event" aria-label="源目录事件后刷新" {% if config.cd2_refresh_after_source_event %}checked{% endif %}
-                       class="rounded bg-zinc-50 border-zinc-200 accent-zinc-900 focus:ring-zinc-300 h-4 w-4">
-                <span class="font-semibold text-zinc-700">源目录事件后刷新</span>
-            </label>
             <label class="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" name="cd2_refresh_after_transfer" aria-label="转移完成后刷新" {% if config.cd2_refresh_after_transfer %}checked{% endif %}
                        class="rounded bg-zinc-50 border-zinc-200 accent-zinc-900 focus:ring-zinc-300 h-4 w-4">
@@ -331,31 +316,6 @@
             <div class="space-y-1.5">
                 <label class="font-semibold text-zinc-700">队列轮询（秒）</label>
                 <input type="number" name="cd2_queue_poll_seconds" aria-label="队列轮询秒数" value="{{ config.cd2_queue_poll_seconds }}" min="1"
-                       class="w-full bg-[#fbfbfa] border border-zinc-200 rounded-lg px-3 py-2 font-mono text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-4 focus:ring-zinc-900/[0.015] shadow-inner transition-all duration-150">
-            </div>
-            <div class="space-y-1.5">
-                <label class="font-semibold text-zinc-700">事件来源</label>
-                <input type="text" name="cd2_event_source" aria-label="事件来源" value="{{ config.cd2_event_source }}"
-                       class="w-full bg-[#fbfbfa] border border-zinc-200 rounded-lg px-3 py-2 font-mono text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-4 focus:ring-zinc-900/[0.015] shadow-inner transition-all duration-150">
-            </div>
-            <div class="space-y-1.5">
-                <label class="font-semibold text-zinc-700">事件防抖（秒）</label>
-                <input type="number" name="cd2_event_debounce_seconds" aria-label="事件防抖秒数" value="{{ config.cd2_event_debounce_seconds }}" min="0"
-                       class="w-full bg-[#fbfbfa] border border-zinc-200 rounded-lg px-3 py-2 font-mono text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-4 focus:ring-zinc-900/[0.015] shadow-inner transition-all duration-150">
-            </div>
-            <div class="space-y-1.5">
-                <label class="font-semibold text-zinc-700">事件去重 TTL（秒）</label>
-                <input type="number" name="cd2_event_dedupe_ttl_seconds" aria-label="事件去重 TTL 秒数" value="{{ config.cd2_event_dedupe_ttl_seconds }}" min="0"
-                       class="w-full bg-[#fbfbfa] border border-zinc-200 rounded-lg px-3 py-2 font-mono text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-4 focus:ring-zinc-900/[0.015] shadow-inner transition-all duration-150">
-            </div>
-            <div class="space-y-1.5">
-                <label class="font-semibold text-zinc-700">上传确认延迟（秒）</label>
-                <input type="number" name="cd2_confirm_delay_seconds" aria-label="上传确认延迟秒数" value="{{ config.cd2_confirm_delay_seconds }}" min="0"
-                       class="w-full bg-[#fbfbfa] border border-zinc-200 rounded-lg px-3 py-2 font-mono text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-4 focus:ring-zinc-900/[0.015] shadow-inner transition-all duration-150">
-            </div>
-            <div class="space-y-1.5">
-                <label class="font-semibold text-zinc-700">稳定确认次数</label>
-                <input type="number" name="cd2_confirm_stable_checks" aria-label="稳定确认次数" value="{{ config.cd2_confirm_stable_checks }}" min="1"
                        class="w-full bg-[#fbfbfa] border border-zinc-200 rounded-lg px-3 py-2 font-mono text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-4 focus:ring-zinc-900/[0.015] shadow-inner transition-all duration-150">
             </div>
         </div>

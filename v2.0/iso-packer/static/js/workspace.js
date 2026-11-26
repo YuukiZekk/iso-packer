@@ -354,9 +354,6 @@
     if (phase === "waiting_cd2_pull") {
       return { label: "等待 CD2 拉取", badge: "border-amber-200 bg-amber-50 text-amber-700", hint: item.stage_text || "远程原盘正在拉取到本地监控目录。" };
     }
-    if (phase === "waiting_cd2_confirm") {
-      return { label: "等待 CD2 确认", badge: "border-amber-200 bg-amber-50 text-amber-700", hint: item.stage_text || "等待 CD2 源目录确认完成。" };
-    }
     if (phase === "receiving" || phase === "waiting_partial" || phase === "waiting_stable") {
       return { label: phase === "waiting_partial" ? "等待下载完成" : "等待源目录稳定", badge: "border-amber-200 bg-amber-50 text-amber-700", hint: item.stage_text || item.error || "源目录仍在写入，暂不开始封装。" };
     }
@@ -466,7 +463,7 @@
     Object.entries(items).forEach(([source, item]) => {
       if (!item || seen.has(source)) return;
       const phase = String(item.status || "").toLowerCase();
-      const hasOutput = item.target || item.output_target || item.original_target || phase === "done" || phase === "transfer_done" || ["receiving", "waiting_partial", "waiting_stable", "waiting_cd2_pull", "waiting_cd2_confirm", "waiting_cd2_upload"].includes(phase) || phase.includes("transfer") || phase.includes("verify");
+      const hasOutput = item.target || item.output_target || item.original_target || phase === "done" || phase === "transfer_done" || ["receiving", "waiting_partial", "waiting_stable", "waiting_cd2_pull", "waiting_cd2_upload"].includes(phase) || phase.includes("transfer") || phase.includes("verify");
       if (!hasOutput) return;
       const delivered = phase === "done" || phase === "transfer_done";
       const upload = delivered ? {} : (item.cd2_upload || {});

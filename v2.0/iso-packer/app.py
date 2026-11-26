@@ -162,7 +162,7 @@ CD2_UPLOAD_CONTROL_TERMINAL_STATUSES = {"2", "5", "6", "8", "9", "10", "cancelle
 CD2_UPLOAD_PAGE_SIZE = 100
 CD2_CANDIDATE_SCAN_TIMEOUT_SECONDS = 15
 CD2_CANDIDATE_SCAN_CACHE_SECONDS = 30
-CD2_WEBHOOK_EVENT_LIMIT = 50
+CD2_PUSH_EVENT_LIMIT = 50
 CD2_UPLOAD_EVIDENCE_LIMIT = 512
 CD2_AUTO_PULL_FAILURE_COOLDOWN_SECONDS = 600
 CD2_AUTO_PULL_CREATING_TIMEOUT_SECONDS = 300
@@ -989,22 +989,6 @@ def cd2_state_log_events(snapshot: Dict) -> list[Dict]:
                 "source": f"cd2_{section}",
                 "status": "duplicate" if is_duplicate else ("done" if ok else "failed"),
             })
-    for item in ((cd2_state.get("webhook") or {}).get("recent_events") or [])[-30:]:
-        timestamp = str((item or {}).get("received_at") or "")
-        path = str((item or {}).get("path") or "")
-        message = f"CD2 事件 · {(item or {}).get('event') or 'unknown'}"
-        if path:
-            message = f"{message}：{path}"
-        events.append({
-            "id": log_event_id("cd2_webhook", timestamp, message, path),
-            "time": timestamp,
-            "category": "cd2",
-            "category_label": log_category_label("cd2"),
-            "level": "info",
-            "message": message,
-            "path": path,
-            "source": "cd2_webhook",
-        })
     for item in ((cd2_state.get("push") or {}).get("recent_events") or [])[-30:]:
         timestamp = str((item or {}).get("received_at") or "")
         path = str((item or {}).get("path") or (item or {}).get("new_path") or "")
@@ -1426,27 +1410,6 @@ def task_issue_text(item: Dict) -> str:
     return str(value) if value else "-"
 
 
-def cd2_webhook_secret_matches(cfg: Dict) -> bool:
-    expected = str((cfg or {}).get("cd2_webhook_secret") or "").strip()
-    if not expected:
-        return False
-    provided = (
-        request.headers.get("X-ISO-Packer-Token")
-        or request.headers.get("X-CD2-Webhook-Token")
-        or request.args.get("token")
-        or request.form.get("token")
-        or ""
-    )
-    return secrets.compare_digest(str(provided or ""), expected)
-
-
-def cd2_webhook_payload() -> Dict:
-    payload = request.get_json(silent=True)
-    if isinstance(payload, dict):
-        return payload
-    return dict(request.form.items())
-
-
 def apply_cd2_api_form(cfg: Dict, form) -> Dict:
     if not form:
         return cfg
@@ -1500,67 +1463,6 @@ def tmdb_config_from_cfg(cfg: Dict) -> Dict:
         "api_domain": str(normalized.get("api_base") or "https://api.themoviedb.org").strip(),
         "image_domain": str(normalized.get("image_base") or "https://image.tmdb.org").strip(),
     }
-
-
-def cd2_webhook_fingerprint(payload: Dict) -> str:
-    relevant = {
-        key: payload.get(key)
-        for key in sorted(payload or {})
-        if str(key).lower() not in {"token", "secret", "password", "authorization"}
-    }
-    body = json.dumps(relevant, ensure_ascii=False, sort_keys=True, default=str)
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
-
-
-def record_cd2_webhook_event(cfg: Dict, payload: Dict) -> Dict:
-    now_value = now()
-    fingerprint = cd2_webhook_fingerprint(payload)
-    debounce_seconds = int_config(cfg, "cd2_event_debounce_seconds", 10, minimum=0)
-    dedupe_ttl = int_config(cfg, "cd2_event_dedupe_ttl_seconds", 600, minimum=0)
-    event = {
-        "received_at": now_value,
-        "source": str(cfg.get("cd2_event_source") or "cd2"),
-        "fingerprint": fingerprint,
-        "event": str(payload.get("event") or payload.get("type") or payload.get("action") or "unknown"),
-        "path": str(payload.get("path") or payload.get("file") or payload.get("name") or ""),
-    }
-    with lock:
-        cd2_state = state.setdefault("cd2", {})
-        webhook_state = cd2_state.setdefault("webhook", {})
-        recent = list(webhook_state.get("recent_events") or [])
-        recent = [
-            item for item in recent
-            if dedupe_ttl <= 0 or seconds_between(item.get("received_at")) <= dedupe_ttl
-        ]
-        duplicate = any(item.get("fingerprint") == fingerprint for item in recent)
-        last_triggered_at = webhook_state.get("last_triggered_at")
-        debounced = bool(last_triggered_at and seconds_between(last_triggered_at) < debounce_seconds)
-        webhook_state.update({
-            "last_event": event,
-            "last_received_at": now_value,
-            "duplicate_count": int(webhook_state.get("duplicate_count") or 0) + (1 if duplicate else 0),
-            "debounced_count": int(webhook_state.get("debounced_count") or 0) + (1 if debounced else 0),
-        })
-        if not duplicate:
-            recent.append(event)
-        webhook_state["recent_events"] = recent[-CD2_WEBHOOK_EVENT_LIMIT:]
-        should_scan = not duplicate and not debounced
-        if should_scan:
-            webhook_state["last_triggered_at"] = now_value
-            webhook_state["last_scan_reason"] = f"{event['event']} {event['path']}".strip()
-        save_state_locked()
-    return {"event": event, "duplicate": duplicate, "debounced": debounced, "should_scan": should_scan}
-
-
-def latest_cd2_webhook_event_for_candidate(candidate: Path, cfg: Dict) -> Optional[Dict]:
-    with lock:
-        event = ((state.get("cd2") or {}).get("webhook") or {}).get("last_event")
-    if not event:
-        return None
-    event_path = event.get("path") or ""
-    if not event_path or not cd2_path_matches_candidate(event_path, candidate, cfg):
-        return None
-    return dict(event)
 
 
 def cd2_remote_path_for_refresh(path: str, cfg: Dict) -> str:
@@ -3219,48 +3121,6 @@ def cd2_recorded_pull_pending(item: Dict, cd2_status: Optional[Dict], finish_mis
     return None
 
 
-def update_cd2_confirm_state(item: Dict, candidate: Path, cfg: Dict, webhook_event: Dict, size: int, signature: Optional[Dict], partial: bool) -> bool:
-    delay_seconds = int_config(cfg, "cd2_confirm_delay_seconds", 30, minimum=0)
-    required_checks = int_config(cfg, "cd2_confirm_stable_checks", 1, minimum=1)
-    event_id = webhook_event.get("fingerprint") or ""
-    if item.get("cd2_confirm_event_id") == event_id and item.get("cd2_confirm_finished_at"):
-        return True
-    status = item.get("status")
-    if status != "waiting_cd2_confirm" or item.get("cd2_confirm_event_id") != event_id:
-        started_at = now()
-        item.update({
-            "status": "waiting_cd2_confirm",
-            "error": f"等待 CD2 确认 {delay_seconds} 秒",
-            "cd2_confirm_event_id": event_id,
-            "cd2_confirm_event_path": webhook_event.get("path") or "",
-            "cd2_confirm_started_at": started_at,
-            "cd2_confirm_checks": 0,
-            "last_size": max(0, int(size or 0)),
-            "tree_signature": signature,
-            "partial_files": partial,
-        })
-    else:
-        started_at = item.get("cd2_confirm_started_at") or now()
-    elapsed = seconds_between(started_at)
-    if elapsed < delay_seconds:
-        item["error"] = f"等待 CD2 确认 {elapsed}s / {delay_seconds}s"
-        item["last_size"] = max(0, int(size or 0))
-        item["tree_signature"] = signature
-        item["partial_files"] = partial
-        return False
-    checks = int(item.get("cd2_confirm_checks") or 0) + 1
-    item["cd2_confirm_checks"] = checks
-    if checks < required_checks:
-        item["error"] = f"等待 CD2 确认 {checks} / {required_checks}"
-        item["last_size"] = max(0, int(size or 0))
-        item["tree_signature"] = signature
-        item["partial_files"] = partial
-        return False
-    item["cd2_confirm_finished_at"] = now()
-    item.pop("error", None)
-    return True
-
-
 def normalize_upload_path(path: str) -> str:
     return normalize_path_text(str(Path(str(path or "")).expanduser()))
 
@@ -3482,29 +3342,6 @@ def is_download_done(info: Dict) -> bool:
     if task_status_in(status, COPY_TASK_DONE_STATUSES):
         return True
     return False
-
-
-def cd2_path_matches_candidate(path: str, candidate: Path, cfg: Optional[Dict] = None) -> bool:
-    aliases = cd2_path_aliases_from_cfg(cfg or {})
-    candidate_variants = alias_variants_for_path(str(candidate), aliases)
-    value_variants = alias_variants_for_path(path, aliases)
-    if not candidate_variants:
-        candidate_variants = [str(candidate)]
-    for candidate_value in candidate_variants:
-        candidate_path = normalize_match_path(candidate_value)
-        if not candidate_path:
-            continue
-        for value in value_variants:
-            value_path = normalize_match_path(value)
-            if value_path == candidate_path or value_path.startswith(candidate_path + "/"):
-                return True
-    name = candidate.name.strip().lower()
-    if not name:
-        return False
-    return any(
-        (value.endswith("/" + name) or ("/" + name + "/") in value)
-        for value in (normalize_match_path(item) for item in value_variants)
-    )
 
 
 def cd2_task_source_matches_candidate(path: str, candidate: Path, cfg: Optional[Dict] = None) -> bool:
@@ -4307,7 +4144,6 @@ SOURCE_RECHECK_STATUSES = {
     "waiting_partial",
     "waiting_stable",
     "waiting_cd2_pull",
-    "waiting_cd2_confirm",
 }
 
 
@@ -6258,10 +6094,6 @@ def scan_once(cfg: Dict) -> None:
                 item["partial_files"] = partial
                 save_state_locked()
                 continue
-            webhook_event = latest_cd2_webhook_event_for_candidate(candidate, cfg)
-            if webhook_event and not update_cd2_confirm_state(item, candidate, cfg, webhook_event, size, signature, partial):
-                save_state_locked()
-                continue
             last_size = item.get("last_size")
             last_signature = item.get("tree_signature")
             last_changed = item.get("last_changed", now())
@@ -6308,12 +6140,6 @@ def scan_once(cfg: Dict) -> None:
             item["tree_signature"] = signature
             item["partial_files"] = partial
             item.pop("cd2_source_task", None)
-            if item.get("status") != "waiting_cd2_confirm":
-                item.pop("cd2_confirm_event_id", None)
-                item.pop("cd2_confirm_event_path", None)
-                item.pop("cd2_confirm_started_at", None)
-                item.pop("cd2_confirm_checks", None)
-                item.pop("cd2_confirm_finished_at", None)
             elapsed = seconds_between(last_changed)
             if partial:
                 item["status"] = "waiting_partial"
@@ -7263,7 +7089,7 @@ def record_cd2_push_event(message, cfg: Optional[Dict] = None) -> Dict:
             "supported": True,
             "last_connected_at": event["received_at"],
             "last_event": summary,
-            "recent_events": recent[-CD2_WEBHOOK_EVENT_LIMIT:],
+            "recent_events": recent[-CD2_PUSH_EVENT_LIMIT:],
             "last_error": None,
         })
         save_state_locked()
@@ -8132,7 +7958,7 @@ def before_request():
     cfg = load_config()
     if not auth_enabled(cfg):
         return None
-    if request.path in {"/login", "/healthz", "/favicon.ico", "/api/cd2/webhook"}:
+    if request.path in {"/login", "/healthz", "/favicon.ico"}:
         return None
     if not auth_password_set(cfg):
         return None if request.path == "/login" else unauthorized_response("请先设置登录密码")
@@ -8292,10 +8118,6 @@ def settings():
         cfg["stable_seconds"] = parse_int_form("stable_seconds", cfg["stable_seconds"], minimum=30)
         cfg["min_free_space_gb"] = parse_int_form("min_free_space_gb", cfg["min_free_space_gb"], minimum=0)
         cfg["cd2_queue_poll_seconds"] = parse_int_form("cd2_queue_poll_seconds", cfg.get("cd2_queue_poll_seconds", 10), minimum=1)
-        cfg["cd2_event_debounce_seconds"] = parse_int_form("cd2_event_debounce_seconds", cfg.get("cd2_event_debounce_seconds", 10), minimum=0)
-        cfg["cd2_event_dedupe_ttl_seconds"] = parse_int_form("cd2_event_dedupe_ttl_seconds", cfg.get("cd2_event_dedupe_ttl_seconds", 600), minimum=0)
-        cfg["cd2_confirm_delay_seconds"] = parse_int_form("cd2_confirm_delay_seconds", cfg.get("cd2_confirm_delay_seconds", 30), minimum=0)
-        cfg["cd2_confirm_stable_checks"] = parse_int_form("cd2_confirm_stable_checks", cfg.get("cd2_confirm_stable_checks", 1), minimum=1)
         cfg["cd2_remote_scan_depth"] = parse_int_form("cd2_remote_scan_depth", cfg.get("cd2_remote_scan_depth", 1), minimum=1)
         cfg["cd2_auto_pull_max_tasks_per_scan"] = parse_int_form("cd2_auto_pull_max_tasks_per_scan", cfg.get("cd2_auto_pull_max_tasks_per_scan", 1), minimum=1)
         cfg["cd2_auto_pull_max_active_tasks"] = parse_int_form("cd2_auto_pull_max_active_tasks", cfg.get("cd2_auto_pull_max_active_tasks", 1), minimum=1)
@@ -8326,10 +8148,7 @@ def settings():
     cfg["cd2_api_addr"] = normalize_cd2_api_addr(request.form.get("cd2_api_addr", cfg.get("cd2_api_addr", "host.docker.internal:19798")))
     cfg["cd2_api_username"] = request.form.get("cd2_api_username", cfg.get("cd2_api_username", "")).strip()
     apply_tmdb_form(cfg, request.form)
-    cfg["cd2_webhook_enabled"] = "cd2_webhook_enabled" in request.form
-    cfg["cd2_event_source"] = request.form.get("cd2_event_source", cfg.get("cd2_event_source", "cd2")).strip() or "cd2"
     cfg["cd2_refresh_enabled"] = "cd2_refresh_enabled" in request.form
-    cfg["cd2_refresh_after_source_event"] = "cd2_refresh_after_source_event" in request.form
     cfg["cd2_refresh_after_transfer"] = "cd2_refresh_after_transfer" in request.form
     new_password = (request.form.get("web_password") or "").strip()
     new_password_confirm = (request.form.get("web_password_confirm") or "").strip()
@@ -8342,9 +8161,6 @@ def settings():
     new_cd2_password = (request.form.get("cd2_api_password") or "").strip()
     if new_cd2_password:
         cfg["cd2_api_password"] = new_cd2_password
-    new_cd2_webhook_secret = (request.form.get("cd2_webhook_secret") or "").strip()
-    if new_cd2_webhook_secret:
-        cfg["cd2_webhook_secret"] = new_cd2_webhook_secret
     save_config(cfg)
     if old_cd2_key != cd2_client_key_from_cfg(cfg):
         stop_cd2_push_listener()
@@ -8423,34 +8239,6 @@ def api_cd2_directories():
         "display_path": path,
         "parent": cd2_directory_parent(path),
         "entries": entries,
-    })
-
-
-@app.route("/api/cd2/webhook", methods=["POST"])
-def api_cd2_webhook():
-    cfg = load_config()
-    if not cfg.get("cd2_webhook_enabled"):
-        return jsonify({"ok": False, "message": "CD2 Webhook 未启用"}), 404
-    if not cd2_webhook_secret_matches(cfg):
-        return jsonify({"ok": False, "message": "CD2 Webhook 密钥无效"}), 401
-    payload = cd2_webhook_payload()
-    result = record_cd2_webhook_event(cfg, payload)
-    if result["should_scan"]:
-        event_path = result["event"].get("path") or ""
-        if cfg.get("cd2_refresh_enabled") and cfg.get("cd2_refresh_after_source_event") and event_path:
-            refresh = refresh_cd2_directory(cfg, event_path, "webhook")
-            if refresh.get("ok"):
-                log(f"CD2 Webhook 源目录刷新完成: {refresh.get('path')}")
-            else:
-                log(f"CD2 Webhook 源目录刷新失败: {refresh.get('message')}")
-        threading.Thread(target=scan_once, args=(cfg,), daemon=True).start()
-        log(f"CD2 Webhook 已触发复查: {result['event'].get('event')} {result['event'].get('path')}".strip())
-    return jsonify({
-        "ok": True,
-        "message": "CD2 Webhook 已记录",
-        "scan_triggered": result["should_scan"],
-        "duplicate": result["duplicate"],
-        "debounced": result["debounced"],
     })
 
 

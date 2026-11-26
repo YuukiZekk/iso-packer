@@ -30,15 +30,7 @@ DEFAULT_CONFIG = {
     "cd2_api_username": "",
     "cd2_api_password": "",
     "cd2_queue_poll_seconds": 10,
-    "cd2_webhook_enabled": False,
-    "cd2_webhook_secret": "",
-    "cd2_event_source": "cd2",
-    "cd2_event_debounce_seconds": 10,
-    "cd2_event_dedupe_ttl_seconds": 600,
-    "cd2_confirm_delay_seconds": 30,
-    "cd2_confirm_stable_checks": 1,
     "cd2_refresh_enabled": False,
-    "cd2_refresh_after_source_event": True,
     "cd2_refresh_after_transfer": True,
     "cd2_remote_source_dirs": [],
     "cd2_remote_scan_depth": 1,
@@ -125,7 +117,6 @@ def sanitize_config(cfg: Dict) -> Dict:
     safe.pop("web_password_hash", None)
     safe.pop("web_secret_key", None)
     safe.pop("cd2_api_password", None)
-    safe.pop("cd2_webhook_secret", None)
     safe.pop("tmdb_api_token", None)
     return safe
 
@@ -291,7 +282,6 @@ def status_label(status: str) -> str:
     labels = {
         "watching": "监控中",
         "receiving": "接收中",
-        "waiting_cd2_confirm": "等待 CD2 确认",
         "waiting_cd2_pull": "等待 CD2 拉取",
         "waiting_stable": "等待稳定",
         "waiting_partial": "等待下载完成",
@@ -316,7 +306,7 @@ def badge_class(status: str) -> str:
         return "badge-green"
     if status in {"failed", "verify_failed", "transfer_failed"}:
         return "badge-red"
-    if status in {"running", "transferring", "refreshing_cd2_dir", "waiting_cd2_upload", "waiting_upload_window", "waiting_cd2_confirm", "waiting_cd2_pull"}:
+    if status in {"running", "transferring", "refreshing_cd2_dir", "waiting_cd2_upload", "waiting_upload_window", "waiting_cd2_pull"}:
         return "badge-yellow"
     if status in {"skipped", "removed"}:
         return "badge-gray"
