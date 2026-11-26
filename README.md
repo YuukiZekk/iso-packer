@@ -93,14 +93,11 @@ ISO_PACKER_BIND_HOST=127.0.0.1
 ```powershell
 cd v2.0\iso-packer
 python -B -m unittest discover -p "test_*.py"
-python -B -m unittest discover -s scripts -p "test_*.py"
 python -B scripts\smoke_v2.py
 node --test scripts\test_upload_controls.cjs scripts\test_frontend_races.cjs scripts\test_logic_audit_frontend.cjs
 ```
 
 在 Windows 上跑测试时，如果临时目录是 `C:\Users\ADMINI~1\...` 这种短路径，要先把 `TEMP`、`TMP` 设成完整路径，否则有几项路径比对会失败。
-
-Linux 上的真实封装验收用 [`v2.0/iso-packer/scripts/acceptance_runtime.py`](v2.0/iso-packer/scripts/acceptance_runtime.py)：生成合成原盘，跑真实的 `genisoimage` 和 `xorriso`，同时检查页面接口的响应。
 
 ## 不要提交
 

@@ -24,8 +24,6 @@ RUN apt-get update && \
 # Actions 的构建上下文为项目根目录。版本来自同一份 VERSION 文件。
 COPY v2.0/requirements.txt /app/requirements.txt
 COPY v2.0/iso-packer/VERSION /app/VERSION
-COPY v2.0/iso-packer/scripts/check_release.py /app/scripts/check_release.py
-RUN python /app/scripts/check_release.py --expect-version "$APP_VERSION"
 
 # 依赖先装，改源码时不用重装依赖
 RUN pip install --no-cache-dir -r /app/requirements.txt

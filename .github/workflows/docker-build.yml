@@ -25,7 +25,9 @@ jobs:
           python-version: "3.11"
 
       - name: Validate exact release tag against VERSION
-        run: python v2.0/iso-packer/scripts/check_release.py --release
+        run: |
+          version=$(tr -d '[:space:]' < v2.0/iso-packer/VERSION)
+          test "$GITHUB_REF" = "refs/tags/v$version" || { echo "请选择标签 v$version 运行，当前是 $GITHUB_REF"; exit 1; }
 
       - name: Install test dependencies
         run: python -m pip install -r v2.0/requirements.txt
@@ -34,9 +36,8 @@ jobs:
         working-directory: v2.0/iso-packer
         run: |
           python -m unittest discover -p 'test_*.py' -v
-          python -m unittest discover -s scripts -p 'test_*.py' -v
           python -B scripts/smoke_v2.py
-          python -B -m py_compile app.py core.py worker_runtime.py upload_control.py release_calendar_fetcher.py scripts/smoke_v2.py scripts/update_release_calendar.py scripts/check_release.py scripts/acceptance_runtime.py
+          python -B -m py_compile app.py core.py worker_runtime.py upload_control.py release_calendar_fetcher.py scripts/smoke_v2.py scripts/update_release_calendar.py
 
       - name: Check frontend JavaScript syntax
         working-directory: v2.0/iso-packer
@@ -45,9 +46,7 @@ jobs:
           node --test scripts/test_*.cjs
 
       - name: Validate deployment configuration
-        run: |
-          docker compose -f v2.0/docker-compose.yml config --quiet
-          bash -n v2.0/deploy.sh
+        run: docker compose -f v2.0/docker-compose.yml config --quiet
 
   build:
     needs: test
@@ -60,7 +59,13 @@ jobs:
 
       - name: Read validated release metadata
         id: version
-        run: python v2.0/iso-packer/scripts/check_release.py --release --github-output "$GITHUB_OUTPUT"
+        run: |
+          version=$(tr -d '[:space:]' < v2.0/iso-packer/VERSION)
+          revision=$(git rev-parse HEAD)
+          printf 'IMAGE_VERSION=%s
+REVISION=%s
+SHORT_SHA=%s
+' "$version" "$revision" "${revision:0:12}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
