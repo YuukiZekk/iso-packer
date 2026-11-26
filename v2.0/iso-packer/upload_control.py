@@ -21,11 +21,11 @@ def parse_rapid_schedule(interval_hours, gap_hours):
     try:
         interval, gap = int(interval_hours), int(gap_hours)
     except (TypeError, ValueError):
-        raise ValueError("网盘秒传间隔和安全间隔请填写整数小时") from None
+        raise ValueError("网盘秒传间隔和安全间隔请填整数小时") from None
     if not 1 <= interval <= 24:
-        raise ValueError("网盘秒传间隔应为 1 到 24 小时")
+        raise ValueError("网盘秒传间隔请填 1 到 24 的整数小时")
     if not 1 <= gap < interval:
-        raise ValueError("安全间隔应至少 1 小时，并且小于网盘秒传间隔")
+        raise ValueError("安全间隔请至少填 1 小时，且小于网盘秒传间隔")
     return interval, gap
 
 

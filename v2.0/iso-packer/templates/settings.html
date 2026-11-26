@@ -280,7 +280,7 @@
         <summary class="settings-card-summary">
             <div>
                 <h3>上传暂停</h3>
-                <p class="mt-2 text-[11px] font-medium text-zinc-500">给 NAS 的网盘秒传留出时间，只暂停本软件自己的上传。</p>
+                <p class="mt-2 text-[11px] font-medium text-zinc-500">手动暂停，或定时避开 NAS 秒传；只暂停本软件的上传。</p>
             </div>
             <span class="settings-toggle"><span class="when-closed">展开</span><span class="when-open">收起</span></span>
         </summary>
@@ -289,7 +289,7 @@
             <div data-upload-schedule class="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/50 p-4">
                 <label class="flex cursor-pointer items-start gap-3">
                     <input type="checkbox" name="cd2_upload_schedule_enabled" {% if config.cd2_upload_schedule_enabled %}checked{% endif %} class="mt-0.5 h-4 w-4 rounded border-zinc-200 accent-zinc-900">
-                    <span><span class="block text-xs font-bold text-zinc-800">避开网盘秒传时段</span><span class="mt-1 block text-[11px] leading-5 text-zinc-500">从 0 点起，每隔“网盘秒传间隔”就有一次秒传；每次开始后的“安全间隔”内，本软件的上传暂停。</span></span>
+                    <span><span class="block text-xs font-bold text-zinc-800">定时避开 NAS 秒传</span><span class="mt-1 block text-[11px] leading-5 text-zinc-500">NAS 从 0 点起每隔“网盘秒传间隔”秒传一次；每次开始后的“安全间隔”内，暂停本软件的上传。</span></span>
                 </label>
                 <div class="grid grid-cols-2 gap-3">
                     <label class="block text-[11px] font-semibold text-zinc-700">网盘秒传间隔（小时）
@@ -300,7 +300,7 @@
                     </label>
                 </div>
                 <p data-upload-schedule-preview class="text-[11px] leading-5 text-zinc-600"></p>
-                <p class="text-[11px] font-semibold text-zinc-500">北京时间。修改后点页面底部“安全保存配置”生效。</p>
+                <p class="text-[11px] font-semibold text-zinc-500">按北京时间计算，改完点页面底部“安全保存配置”生效。</p>
             </div>
         </div>
     </details>

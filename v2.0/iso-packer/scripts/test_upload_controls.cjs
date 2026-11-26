@@ -62,8 +62,8 @@ test("custom resume time is sent as Beijing time regardless of client timezone",
 
 test("an unconfirmed remote pause is never displayed as paused", () => {
   const h = harness();
-  assert.match(h.statusSummary(control({ effective_paused: true, remote_pause_confirmed: false })), /等待 CD2 确认/);
-  assert.match(h.statusSummary(control({ effective_paused: true, remote_pause_confirmed: true })), /上传已暂停/);
+  assert.match(h.statusSummary(control({ effective_paused: true, remote_pause_confirmed: false })), /等待 CloudDrive2 确认/);
+  assert.match(h.statusSummary(control({ effective_paused: true, remote_pause_confirmed: true })), /已暂停上传/);
 });
 
 test("a slow pre-action refresh cannot overwrite a confirmed manual pause", async () => {
@@ -79,7 +79,7 @@ test("a slow pre-action refresh cannot overwrite a confirmed manual pause", asyn
   await flush();
   h.requests[1].resolve({ upload_control: control() });
   await flush();
-  assert.match(h.nodes.status.textContent, /上传已暂停/);
+  assert.match(h.nodes.status.textContent, /已暂停上传/);
   assert.equal(h.buttons[0].disabled, false);
 });
 
@@ -106,6 +106,6 @@ test("manual resume preserves the server response when the rapid-upload gap stil
   assert.deepEqual(JSON.parse(h.requests[1].options.body), { action: "resume" });
   h.requests[1].resolve({ upload_control: control({ effective_paused: true, remote_pause_confirmed: true, reason: "schedule", schedule_enabled: true, windows: [{ start: "06:00", end: "08:00" }] }) });
   await flush();
-  assert.match(h.nodes.status.textContent, /上传已暂停/);
-  assert.match(h.nodes.detail.textContent, /避开网盘秒传时段.*每天暂停：06:00–08:00/);
+  assert.match(h.nodes.status.textContent, /已暂停上传/);
+  assert.match(h.nodes.detail.textContent, /正在避开 NAS 秒传.*每天暂停：06:00–08:00/);
 });

@@ -129,7 +129,7 @@ class AntiBanUploadTests(unittest.TestCase):
 
         def matches(*args):
             calls.append(args)
-            return None, "刷新后网盘目录里还看不到这个文件"
+            return None, "网盘目录里还没看到这个 ISO"
 
         with patch.object(app, "cd2_upload_claim_accepts", return_value=True), \
              patch.object(app, "cd2_upload_terminal_evidence", return_value=None), \

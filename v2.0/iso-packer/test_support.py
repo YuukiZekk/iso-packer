@@ -17,9 +17,9 @@ def offline_cloud_iso_matches(_cfg, target, expected_size):
     try:
         size = Path(target).stat().st_size
     except FileNotFoundError:
-        return None, "刷新后网盘目录里还看不到这个文件"
+        return None, "网盘目录里还没看到这个 ISO"
     if expected_size > 0 and size != expected_size:
-        return False, f"网盘上的文件大小 {size} 与本机 ISO {expected_size} 不一致"
+        return False, f"网盘文件大小（{size} 字节）与本机 ISO（{expected_size} 字节）不一致"
     return True, ""
 
 

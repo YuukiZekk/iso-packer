@@ -326,7 +326,7 @@ class RevisionRecoveryTests(unittest.TestCase):
         item = app.state["items"][source]
         self.assertEqual(item["status"], "waiting_cd2_upload")
         self.assertNotIn("done_at", item)
-        self.assertIn("当前未返回对应任务", item["error"])
+        self.assertIn("暂时没看到这个上传", item["error"])
 
     def test_incomplete_cd2_task_queue_blocks_packaging(self) -> None:
         with patch.object(app, "disc_structure_ready", return_value=(True, "")):

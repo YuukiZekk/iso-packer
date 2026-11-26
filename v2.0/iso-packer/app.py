@@ -2535,7 +2535,7 @@ def reconcile_cd2_auto_pull_claims(cfg: Dict, cd2_status: Optional[Dict]) -> Dic
             update_cd2_auto_pull_claim(source_path, dest_dir, "submitted", seen_task=True, last_task=task)
             if is_task_failed(task) or int(task.get("failed_files") or 0) > 0:
                 message = task.get("error") or "; ".join(task.get("errors") or []) or task.get("human") or "CD2 API 报告复制失败"
-                failure_message = f"CD2 API：{message}"
+                failure_message = f"CloudDrive2：{message}"
                 update_cd2_auto_pull_claim(
                     source_path,
                     dest_dir,
@@ -4131,20 +4131,20 @@ def cloud_iso_matches(cfg: Dict, target: str, expected_size: int) -> tuple[Optio
     if cfg.get("cd2_api_enabled") and remote_dir:
         client = get_cd2_client(cfg)
         if client is None:
-            return None, f"刷新网盘目录失败（{cd2_client_cache.get('last_error') or 'CD2 API 未连接'}）"
+            return None, f"没能刷新网盘目录（{cd2_client_cache.get('last_error') or '未连上 CloudDrive2'}）"
         try:
             force_expire_cd2_dir_cache(client, remote_dir)
             list_cd2_sub_files(client, remote_dir, force_refresh=True)
         except Exception as exc:
-            return None, f"刷新网盘目录失败（{cd2_error_message(exc)}）"
+            return None, f"没能刷新网盘目录（{cd2_error_message(exc)}）"
     try:
         size = path.stat().st_size
     except FileNotFoundError:
-        return None, "刷新后网盘目录里还看不到这个文件"
+        return None, "网盘目录里还没看到这个 ISO"
     except OSError as exc:
-        return None, f"读取网盘文件大小失败（{exc}）"
+        return None, f"没读到网盘文件大小（{exc}）"
     if expected_size > 0 and size != expected_size:
-        return False, f"网盘上的文件大小 {size} 与本机 ISO {expected_size} 不一致"
+        return False, f"网盘文件大小（{size} 字节）与本机 ISO（{expected_size} 字节）不一致"
     return True, ""
 
 
@@ -4153,7 +4153,7 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
         return
     now_value = now()
     connected = bool((cd2_status or {}).get("connected"))
-    wait_error = (cd2_status or {}).get("human") or (cd2_status or {}).get("last_error") or "等待 CD2 API 连接"
+    wait_error = (cd2_status or {}).get("human") or (cd2_status or {}).get("last_error") or "等待连接 CloudDrive2"
     checked_at = str((cd2_status or {}).get("checked_at") or "")
     log_messages = []
     deferred_cleanup = []
@@ -4173,19 +4173,19 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
             # generation. Only actual API records can be terminal evidence.
             failure = queued_upload if cd2_upload_failed(queued_upload) else (evidence if cd2_upload_failed(evidence) else None)
             if failure:
-                message = failure.get("error") or failure.get("human") or failure.get("summary") or "CD2 API 报告上传失败"
+                message = failure.get("error") or failure.get("human") or failure.get("summary") or "CloudDrive2 提示上传失败"
                 item["cd2_upload"] = dict(failure)
-                fail_cd2_upload_item(item, "cd2_upload_failed", f"CD2 API：{message}", now_value)
+                fail_cd2_upload_item(item, "cd2_upload_failed", f"CloudDrive2：{message}", now_value)
                 log_messages.append(f"CD2 上传失败: {item.get('target') or key}")
                 continue
             if evidence and cd2_upload_done(evidence):
                 finished.append((key, claim.get("generation"), evidence))
                 continue
             if not connected:
-                item["error"] = f"监控 CloudDrive 上传队列：{wait_error}"
+                item["error"] = f"等待上传完成：{wait_error}"
                 continue
             if cd2_status.get("upload_queue_complete") is False:
-                item["error"] = "监控 CloudDrive 上传队列：CD2 API 队列读取不完整，等待下次刷新"
+                item["error"] = "等待上传完成：CloudDrive2 上传列表没读全，稍后重试"
                 continue
             last_observed_at = item.get("cd2_upload_last_observed_at")
             if checked_at and checked_at == last_observed_at:
@@ -4195,25 +4195,25 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
             if upload and claim and cd2_upload_done(upload) and (
                 not cd2_upload_claim_accepts(item, key, upload, cfg) or claim.get("upload_key") != upload.get("key")
             ):
-                item["error"] = "CD2 API 返回上传终态，但尚未确认其属于本次转存任务，继续保留本机 ISO"
+                item["error"] = "CloudDrive2 显示已传完，但无法确认是这次的 ISO，先保留本机文件"
                 continue
             if upload and cd2_upload_done(upload):
                 finished.append((key, claim.get("generation"), dict(upload, evidence_source="queue")))
                 continue
             if upload and cd2_upload_failed(upload):
-                message = upload.get("error") or upload.get("human") or upload.get("summary") or "CD2 API 报告上传失败"
-                fail_cd2_upload_item(item, "cd2_upload_failed", f"CD2 API：{message}", now_value)
+                message = upload.get("error") or upload.get("human") or upload.get("summary") or "CloudDrive2 提示上传失败"
+                fail_cd2_upload_item(item, "cd2_upload_failed", f"CloudDrive2：{message}", now_value)
                 log_messages.append(f"CD2 上传失败: {item.get('target') or key}")
                 continue
             if upload:
                 item["cd2_upload"] = upload
                 item["cd2_upload_seen_at"] = item.get("cd2_upload_seen_at") or now_value
                 clear_failure(item)
-                item["error"] = f"监控 CloudDrive 上传队列：{upload.get('human') or upload.get('summary') or upload.get('status') or '上传中'}"
+                item["error"] = f"上传中：{upload.get('human') or upload.get('summary') or upload.get('status') or '正在上传到网盘'}"
             else:
                 if item.get("failure_code") in {"cd2_upload_stalled", "cd2_upload_missing"}:
                     clear_failure(item)
-                item["error"] = "监控 CloudDrive 上传队列：CD2 API 当前未返回对应任务，等待下次刷新"
+                item["error"] = "等待上传完成：CloudDrive2 列表里暂时没看到这个上传，稍后重试"
         save_state_locked()
     for key, generation, upload in finished:
         with lock:
@@ -4230,17 +4230,17 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
             if matched is None:
                 # Each check refreshes the cloud dir, so do not repeat it every scan.
                 item["cd2_finish_retry_at"] = time.time() + 300
-                item["error"] = f"CD2 已报告上传完成，{message}，5 分钟后再核对"
+                item["error"] = f"CloudDrive2 显示已传完，但{message}，5 分钟后再查"
             elif not matched:
                 item["cd2_upload"] = upload
                 fail_cd2_upload_item(item, "cd2_upload_failed", message, now())
-                log_messages.append(f"CD2 上传后核对失败: {target} ({message})")
+                log_messages.append(f"上传完成核对未通过: {target}（{message}）")
             else:
                 item.pop("cd2_finish_retry_at", None)
                 finish_cd2_upload_item(item, upload, now())
                 if item.get("delete_source_pending") or item.get("replacement_cleanup_pending"):
                     deferred_cleanup.append((key, dict(item)))
-                log_messages.append(f"CD2 上传完成，网盘文件名和大小一致: {target}")
+                log_messages.append(f"上传完成，网盘文件名和大小已核对一致: {target}")
             save_state_locked()
     for key, item_snapshot in deferred_cleanup:
         with lock:
@@ -4570,7 +4570,7 @@ def current_upload_control_config(fallback: Optional[Dict] = None) -> Dict:
 
 def require_upload_allowed(cfg: Dict) -> None:
     if upload_control_status(current_upload_control_config(cfg))["effective_paused"]:
-        raise UploadPaused("上传暂停中（手动暂停或网盘秒传时段），ISO 与源目录保留在本机")
+        raise UploadPaused("本软件上传已暂停（手动暂停或避开 NAS 秒传），ISO 和源目录保留在本机")
 
 
 def upload_control_loop() -> None:
@@ -4670,7 +4670,7 @@ def control_cd2_task(source_text: str, action: str, cfg: Dict):
         if not is_strict_iso_path(target):
             return {"ok": False, "message": "当前任务没有可控的严格 .iso 目标"}, 409
     if action in {"resume_upload", "resume_copy", "restart_copy"} and upload_control_status(cfg)["effective_paused"]:
-        return {"ok": False, "message": "上传暂停中，请先解除手动暂停或等网盘秒传时段结束"}, 409
+        return {"ok": False, "message": "本软件上传已暂停，请先取消手动暂停，或等 NAS 秒传时段过去"}, 409
 
     invalidate_cd2_upload_cache()
     _upload_map, cd2_status = fetch_cd2_uploads(cfg)
@@ -6331,7 +6331,7 @@ def scan_once(cfg: Dict) -> None:
             ready = state["items"].get(key, {}).get("status") == "ready" and state.get("active") is None
             blocking = previous_upload_pending(cfg) if ready else None
             if blocking:
-                state["items"][key]["error"] = f"等上一个 ISO 上传完成：{Path(blocking).name}"
+                state["items"][key]["error"] = f"等上一个 ISO 上传完成再处理：{Path(blocking).name}"
                 save_state_locked()
                 ready = False
         if ready:
@@ -8269,7 +8269,7 @@ def api_cd2_upload_control():
         cfg["cd2_upload_manual_until"] = ""
     save_config(cfg)
     control = reconcile_upload_control(cfg)
-    message = "本软件的上传已暂停" if control["effective_paused"] else "已解除手动暂停，仍会避开网盘秒传时段"
+    message = "本软件已暂停上传" if control["effective_paused"] else "已取消手动暂停，仍会定时避开 NAS 秒传"
     return jsonify({"ok": True, "message": message, "upload_control": control})
 
 

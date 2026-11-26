@@ -6,8 +6,8 @@
   // every `interval` hours from 00:00; pause our uploads for `gap` hours after.
   function rapidWindows(interval, gap) {
     interval = Number(interval); gap = Number(gap);
-    if (!Number.isInteger(interval) || interval < 1 || interval > 24) throw new Error("网盘秒传间隔应为 1 到 24 小时。");
-    if (!Number.isInteger(gap) || gap < 1 || gap >= interval) throw new Error("安全间隔应至少 1 小时，并且小于网盘秒传间隔。");
+    if (!Number.isInteger(interval) || interval < 1 || interval > 24) throw new Error("网盘秒传间隔请填 1 到 24 的整数小时。");
+    if (!Number.isInteger(gap) || gap < 1 || gap >= interval) throw new Error("安全间隔请至少填 1 小时，且小于网盘秒传间隔。");
     const pad = (hour) => `${String(hour % 24).padStart(2, "0")}:00`;
     const windows = [];
     for (let hour = 0; hour < 24; hour += interval) windows.push({ start: pad(hour), end: pad(hour + gap) });
@@ -38,9 +38,9 @@
 
   function statusSummary(control) {
     if (control.effective_paused) return control.remote_pause_confirmed
-      ? "本软件的上传已暂停"
-      : "本软件的上传正在暂停，等待 CD2 确认";
-    return control.last_error ? "暂停已解除，CD2 任务状态待确认" : "本软件可以上传";
+      ? "本软件已暂停上传"
+      : "正在暂停本软件上传，等待 CloudDrive2 确认";
+    return control.last_error ? "已取消暂停，CloudDrive2 暂未确认" : "本软件可以上传";
   }
 
   function setupControls(root) {
@@ -73,14 +73,14 @@
       control = value;
       available = true;
       status.textContent = statusSummary(value);
-      const reasons = { manual: "手动暂停", schedule: "避开网盘秒传时段", manual_and_schedule: "手动暂停，同时在秒传时段内", none: "没有暂停" };
+      const reasons = { manual: "手动暂停", schedule: "正在避开 NAS 秒传", manual_and_schedule: "手动暂停，且正在避开 NAS 秒传", none: "未暂停" };
       const parts = [reasons[value.reason] || "状态待确认"];
-      if (value.manual_paused) parts.push(value.manual_until ? `手动暂停至 ${formatBeijing(value.manual_until)}` : "手动暂停至主动解除");
+      if (value.manual_paused) parts.push(value.manual_until ? `手动暂停到 ${formatBeijing(value.manual_until)}` : "一直暂停，直到手动取消");
       const windows = Array.isArray(value.windows) ? value.windows : [];
-      parts.push(value.schedule_enabled ? `每天暂停：${windowsText(windows)}` : "未开启避开秒传时段");
-      if (value.next_transition) parts.push(`下次切换：${formatBeijing(value.next_transition)}`);
-      if (value.effective_paused && Number(value.pending_upload_count) > 0) parts.push(`仍待确认暂停 ${Number(value.pending_upload_count)} 项`);
-      if (value.queue_complete === false) parts.push("上传队列读取不完整，远端状态待确认");
+      parts.push(value.schedule_enabled ? `每天暂停：${windowsText(windows)}` : "未开启定时避开 NAS 秒传");
+      if (value.next_transition) parts.push(`下次暂停或恢复：${formatBeijing(value.next_transition)}`);
+      if (value.effective_paused && Number(value.pending_upload_count) > 0) parts.push(`还有 ${Number(value.pending_upload_count)} 个上传正在暂停`);
+      if (value.queue_complete === false) parts.push("CloudDrive2 上传列表没读全，暂时无法确认是否都已暂停");
       detail.textContent = parts.join(" · ");
       showError(value.last_error || "");
       if (!serviceHealthy) {
@@ -175,7 +175,7 @@
 
     function update() {
       let ok = true;
-      if (!enabled.checked) preview.textContent = "未开启：本软件随时可以上传。";
+      if (!enabled.checked) preview.textContent = "未开启，不会定时暂停本软件的上传。";
       else {
         try { preview.textContent = `每天暂停：${windowsText(rapidWindows(interval.value, gap.value))}`; }
         catch (error) { preview.textContent = error.message; ok = false; }
