@@ -21,28 +21,6 @@
         }
     }
 
-    function updateWorkerSummary(status) {
-        const activeCount = document.getElementById('index-active-count');
-        const workerNote = document.getElementById('index-worker-note');
-        const job = status && status.current_job;
-
-        if (activeCount) {
-            const count = Number(status?.stats?.active ?? status?.state?.active_count ?? (job ? 1 : 0));
-            activeCount.textContent = Number.isFinite(count) ? String(count) : (job ? '1' : '0');
-        }
-
-        if (!workerNote) return;
-        if (job) {
-            const source = job.source_path || job.source || '当前任务';
-            const progress = Number(job.progress || 0);
-            workerNote.textContent = `${job.stage_text || '封装执行中'} · ${Math.round(progress)}% · ${source}`;
-            workerNote.title = workerNote.textContent;
-        } else {
-            workerNote.textContent = '当前无执行中任务，封装操作请进入封装中心';
-            workerNote.removeAttribute('title');
-        }
-    }
-
     function updateWorkerSummaryV2(status) {
         const activeCount = document.getElementById('index-active-count');
         const workerNote = document.getElementById('index-worker-note');

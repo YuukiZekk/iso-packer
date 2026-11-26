@@ -242,7 +242,6 @@ def verify_static_contracts() -> None:
         "封装后转存到 CD2 目录",
         "监控 CloudDrive 上传队列",
         'name="cd2_path_aliases_text"',
-        'name="cd2_upload_match_mode"',
         'name="cd2_refresh_after_source_event"',
         'name="cd2_refresh_after_transfer"',
         "data-settings-reset",
@@ -361,7 +360,6 @@ def verify_static_contracts() -> None:
     require("file_rename" in workspace_js, "workspace.js missing rename operation status")
     require("item.progress_label ||" in workspace_js, "workspace.js should prefer explicit completion progress labels")
     require("pipeline-primary-status" in workspace_js, "workspace.js should update the primary status title")
-    require("renderOutputQueue" in workspace_js, "workspace.js missing output queue renderer")
     require("renderOutputQueueV2" in workspace_js, "workspace.js should use the readable output queue renderer")
     require("outputQueueItems" in workspace_js, "workspace.js missing output queue item builder")
     require("fileOperationRows" in workspace_js, "workspace.js should include file operations in the output queue")

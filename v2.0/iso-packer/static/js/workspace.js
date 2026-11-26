@@ -512,49 +512,6 @@
       .slice(0, 6);
   }
 
-  function renderOutputQueue(status) {
-    const container = document.getElementById("workspace-output-queue");
-    if (!container) return;
-    const rows = outputQueueItems(status || {});
-    setText("workspace-output-total", rows.length);
-    const summary = document.getElementById("output-queue-summary");
-    if (summary) {
-      summary.textContent = rows.length
-        ? `共 ${rows.length} 条产出记录，优先显示当前任务和最近完成项。`
-        : "暂无产出记录；开始封装后会显示 ISO 生成、校验和转存状态。";
-    }
-    if (!rows.length) {
-      container.innerHTML = renderStateCard("empty", "暂无产出", "开始封装后，这里会显示生成中的 ISO、转存目标和最近交付结果。");
-      return;
-    }
-    container.innerHTML = rows.map((item) => {
-      const view = outputQueueView(item);
-      const progress = item.progress_label || (Number.isFinite(Number(item.progress)) ? formatPercent(item.progress) : "--");
-      const byteText = item.current || item.total ? formatByteProgress(item) : "--";
-      const currentMark = item.is_current ? '<span class="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[9px] font-black uppercase tracking-[0.14em] text-blue-700">当前</span>' : "";
-      return `
-        <div class="grid gap-3 p-3.5 transition hover:bg-zinc-50 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_150px] lg:items-center">
-          <div class="min-w-0 space-y-1">
-            <div class="flex items-center gap-2">
-              <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-black uppercase tracking-[0.14em] ${view.badge}">${escapeHtml(view.label)}</span>
-              ${currentMark}
-            </div>
-            <div class="truncate font-mono text-xs font-bold text-zinc-800" title="${escapeHtml(item.name)}">${escapeHtml(item.name || "--")}</div>
-            <div class="truncate text-[11px] font-medium text-zinc-500" title="${escapeHtml(view.hint)}">${escapeHtml(view.hint)}</div>
-          </div>
-          <div class="min-w-0 space-y-1 font-mono text-[10px] text-zinc-500">
-            <div class="truncate" title="${escapeHtml(item.output_iso)}">输出: ${escapeHtml(item.output_iso || "--")}</div>
-            <div class="truncate" title="${escapeHtml(item.source)}">源: ${escapeHtml(item.source || "--")}</div>
-          </div>
-          <div class="text-left lg:text-right">
-            <div class="font-mono text-sm font-black text-zinc-900">${escapeHtml(progress)}</div>
-            <div class="mt-0.5 truncate font-mono text-[10px] font-bold text-zinc-400" title="${escapeHtml(byteText)}">${escapeHtml(byteText)}</div>
-          </div>
-        </div>
-      `;
-    }).join("");
-  }
-
   function renderOutputQueueV2(status) {
     const container = document.getElementById("workspace-output-queue");
     if (!container) return;

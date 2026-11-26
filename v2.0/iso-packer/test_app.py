@@ -1552,7 +1552,6 @@ class RevisionRecoveryTests(unittest.TestCase):
             "failure_code": "cd2_upload_stalled",
             "failure_label": "CD2 上传停滞",
             "error": "上传长时间没有进展",
-            "cd2_upload_progress_at": "2026-08-30 00:00:00",
         }
 
         result, status_code, mode = app.reset_task_for_recheck(source, dict(app.DEFAULT_CONFIG))
@@ -1563,7 +1562,6 @@ class RevisionRecoveryTests(unittest.TestCase):
         item = app.state["items"][source]
         self.assertEqual(item["status"], "waiting_cd2_upload")
         self.assertNotIn("failure_code", item)
-        self.assertNotIn("cd2_upload_progress_at", item)
 
     def test_manual_upload_confirmation_requires_valid_cd2_iso(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

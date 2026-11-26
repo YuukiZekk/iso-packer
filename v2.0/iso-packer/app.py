@@ -166,7 +166,6 @@ CD2_WEBHOOK_EVENT_LIMIT = 50
 CD2_UPLOAD_EVIDENCE_LIMIT = 512
 CD2_AUTO_PULL_FAILURE_COOLDOWN_SECONDS = 600
 CD2_AUTO_PULL_CREATING_TIMEOUT_SECONDS = 300
-CD2_UPLOAD_MATCH_MODES = {"alias_then_suffix", "alias_only"}
 ISO_PACK_TIMEOUT_SECONDS = 24 * 60 * 60
 ISO_PACK_STALL_SECONDS = 30 * 60
 ISO_VALIDATE_TIMEOUT_SECONDS = 10 * 60
@@ -1107,9 +1106,6 @@ def _load_config_unlocked() -> Dict:
     cfg.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
     migrated = migrate_config_schema(cfg, data)
     migrate_legacy_cd2_pull_config(cfg, data)
-    if cfg.get("cd2_upload_match_mode") == "alias_then_suffix":
-        cfg["cd2_upload_match_mode"] = "alias_only"
-        migrated = True
     cfg["cd2_path_aliases"] = cd2_path_aliases_from_cfg(cfg)
     cfg["cd2_path_aliases_text"] = cd2_path_aliases_to_text(cfg)
     cfg["cd2_remote_source_dirs"] = parse_cd2_remote_source_dirs(cfg.get("cd2_remote_source_dirs"))
@@ -1592,56 +1588,6 @@ def cd2_local_path_to_remote(path: str, cfg: Dict) -> str:
         if normalized.startswith(local + "/"):
             return normalize_path_text(remote + normalized[len(local):])
     return ""
-
-
-def create_cd2_pull_tasks_for_browser_sources(cfg: Dict, sources: list[Path]) -> tuple[Dict, int]:
-    if not (cfg.get("cd2_manual_pull_enabled") or cfg.get("cd2_auto_pull_enabled")):
-        return {"ok": False, "message": "CD2 拉取未启用，请先开启手动拉取或自动拉取"}, 400
-
-    results = []
-    ok_count = 0
-    last_status = 400
-    for source in sources:
-        remote_path = cd2_local_path_to_remote(str(source), cfg)
-        if not remote_path:
-            results.append({
-                "ok": False,
-                "source": str(source),
-                "message": "所选路径不能映射到 CD2 远端路径，请检查路径别名",
-            })
-            continue
-        result, status_code = create_cd2_pull_task(cfg, remote_path, mode="manual")
-        last_status = status_code
-        result = dict(result or {})
-        result.setdefault("source", str(source))
-        result.setdefault("source_path", remote_path)
-        results.append(result)
-        if result.get("ok"):
-            ok_count += 1
-
-    failed_count = len(results) - ok_count
-    if ok_count == 0:
-        message = (results[0].get("message") if results else "") or "CD2 远程拉取任务创建失败"
-        return {
-            "ok": False,
-            "remote_pull": True,
-            "message": message,
-            "created_count": 0,
-            "failed_count": failed_count,
-            "pulls": results,
-        }, last_status or 400
-
-    message = f"已提交 {ok_count} 个 CD2 远程拉取任务"
-    if failed_count:
-        message += f"，{failed_count} 个失败"
-    return {
-        "ok": True,
-        "remote_pull": True,
-        "message": message,
-        "created_count": ok_count,
-        "failed_count": failed_count,
-        "pulls": results,
-    }, 200
 
 
 def cd2_monitor_copy_dest_dir_from_cfg(cfg: Dict) -> str:
@@ -3347,13 +3293,6 @@ def upload_lookup_keys(path: str, cfg: Optional[Dict] = None):
     return result
 
 
-def cd2_upload_match_mode_from_cfg(cfg: Optional[Dict] = None) -> str:
-    mode = str((cfg or {}).get("cd2_upload_match_mode") or DEFAULT_CONFIG["cd2_upload_match_mode"]).strip()
-    if mode not in CD2_UPLOAD_MATCH_MODES:
-        return DEFAULT_CONFIG["cd2_upload_match_mode"]
-    return "alias_only"
-
-
 def find_upload_for_path(upload_map: Dict, path: str, cfg: Optional[Dict] = None):
     if not upload_map or not is_strict_iso_path(path):
         return None
@@ -3599,21 +3538,6 @@ def cd2_pending_source_task(candidate: Path, cd2_status: Optional[Dict], cfg: Op
             continue
         if cd2_task_source_matches_candidate(task.get("path"), candidate, cfg):
             return task
-    return None
-
-
-def find_upload_for_path_exact(upload_map: Dict, path: str, cfg: Optional[Dict] = None):
-    if not upload_map or not is_strict_iso_path(path):
-        return None
-    direct = {
-        normalize_upload_path(key).casefold(): value
-        for key, value in upload_map.items()
-        if is_strict_iso_path(((value or {}).get("path") or key) if isinstance(value, dict) else key)
-    }
-    for key in upload_lookup_keys(path, cfg):
-        upload = direct.get(normalize_upload_path(key).casefold())
-        if upload:
-            return upload
     return None
 
 
@@ -4168,20 +4092,8 @@ def cd2_upload_terminal_evidence(source: str, item: Dict, cfg: Dict, queued_uplo
     return dict(terminal)
 
 
-CD2_UPLOAD_MONITOR_FIELDS = (
-    "cd2_upload_last_observed_at",
-    "cd2_upload_progress_at",
-    "cd2_upload_progress_current",
-    "cd2_upload_progress_total",
-    "cd2_upload_progress_percent",
-    "cd2_upload_missing_since",
-    "cd2_upload_monitor_paused",
-)
-
-
 def clear_cd2_upload_monitor(item: Dict) -> None:
-    for field in CD2_UPLOAD_MONITOR_FIELDS:
-        item.pop(field, None)
+    item.pop("cd2_upload_last_observed_at", None)
 
 
 def finish_cd2_upload_item(item: Dict, upload: Optional[Dict], finished_at: str) -> None:
@@ -4251,9 +4163,6 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
         for key, item in items.items():
             if item.get("status") != "waiting_cd2_upload":
                 continue
-            for field in CD2_UPLOAD_MONITOR_FIELDS:
-                if field != "cd2_upload_last_observed_at":
-                    item.pop(field, None)
             queued_upload = find_upload_for_path(upload_map, item.get("target") or "", cfg) if connected and (cd2_status or {}).get("upload_queue_complete") is not False else None
             claim = item.get("cd2_upload_claim") or {}
             if queued_upload and cd2_upload_claim_accepts(item, key, queued_upload, cfg):
@@ -4710,12 +4619,6 @@ def cd2_task_control_request(source_path: str, dest_path: str = "", pause: Optio
     return cd2_pb2.PauseCopyTaskRequest(sourcePath=source_path, destPath=dest_path, pause=pause)
 
 
-def cd2_upload_key_request(key: str):
-    if cd2_pb2 is None:
-        raise RuntimeError("缺少 CloudDrive2 proto 依赖")
-    return cd2_pb2.MultpleUploadFileKeyRequest(keys=[key])
-
-
 def cd2_control_task_with_api(client, kind: str, action: str, task: Dict) -> None:
     if action in {"resume_upload", "resume_copy", "restart_copy"}:
         require_upload_allowed(_process_config or DEFAULT_CONFIG)
@@ -4737,7 +4640,6 @@ def cd2_control_task_with_api(client, kind: str, action: str, task: Dict) -> Non
     key = str(task.get("key") or "").strip()
     if not key:
         raise ValueError("CD2 上传任务缺少 key，拒绝操作")
-    request = cd2_upload_key_request(key)
     rpc_name = {
         "pause_upload": "PauseUploadFiles",
         "resume_upload": "ResumeUploadFiles",
@@ -4789,7 +4691,7 @@ def control_cd2_task(source_text: str, action: str, cfg: Dict):
     else:
         if cd2_status.get("upload_queue_complete") is False:
             return {"ok": False, "message": "CD2 上传队列读取不完整，暂不执行控制操作"}, 409
-        upload = find_upload_for_path_exact(_upload_map, item.get("target") or "", cfg)
+        upload = find_upload_for_path(_upload_map, item.get("target") or "", cfg)
         task = upload if upload and not cd2_upload_control_is_terminal(upload) else None
     if not task:
         return {"ok": False, "message": "当前 CD2 任务不存在、已完成或已进入终态"}, 409
@@ -6749,21 +6651,6 @@ def media_identity_key(title: str, year: str) -> str:
     return f"{normalized}|{year or ''}" if normalized else ""
 
 
-def media_parse_score(name: str, kind: str, resolution: str, source: str, group: str, year: str) -> int:
-    score = 0
-    if year:
-        score += 2
-    if resolution:
-        score += 2
-    if source:
-        score += 2
-    if group:
-        score += 1
-    if Path(str(name or "")).suffix.lower() in MEDIA_FILE_EXTENSIONS:
-        score += 2
-    return score
-
-
 def media_candidate_from_path(path: Path, root_name: str, root: Path) -> Optional[Dict]:
     try:
         if not path.is_file() or path.suffix.lower() not in MEDIA_FILE_EXTENSIONS:
@@ -6778,7 +6665,6 @@ def media_candidate_from_path(path: Path, root_name: str, root: Path) -> Optiona
     resolution = detect_media_resolution(raw_name)
     source = detect_media_source(raw_name)
     group = detect_media_group(raw_name)
-    score = media_parse_score(raw_name, kind, resolution, source, group, year)
     key = media_identity_key(title, year)
     try:
         relative = str(display_path.relative_to(root))
@@ -6800,7 +6686,6 @@ def media_candidate_from_path(path: Path, root_name: str, root: Path) -> Optiona
         "size": stat.st_size,
         "size_human": format_size(stat.st_size),
         "mtime": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
-        "score": score,
     }
 
 
@@ -7689,58 +7574,6 @@ def release_calendar_items() -> list[Dict]:
     return release_calendar_payload()["items"]
 
 
-def release_calendar_month(items: list[Dict]) -> Dict:
-    """Build a compact month grid for the homepage release calendar."""
-    releases_by_day: dict[str, list[Dict]] = {}
-    parsed_dates: list[datetime] = []
-    for item in items:
-        raw_date = str(item.get("sort_date") or "")[:10]
-        try:
-            release_date = datetime.strptime(raw_date, "%Y-%m-%d")
-        except ValueError:
-            continue
-        key = release_date.date().isoformat()
-        releases_by_day.setdefault(key, []).append(item)
-        parsed_dates.append(release_date)
-
-    month_ref = parsed_dates[0] if parsed_dates else datetime.now()
-    first_day = datetime(month_ref.year, month_ref.month, 1)
-    if month_ref.month == 12:
-        next_month = datetime(month_ref.year + 1, 1, 1)
-    else:
-        next_month = datetime(month_ref.year, month_ref.month + 1, 1)
-    days_in_month = (next_month - first_day).days
-
-    cells: list[Dict] = [{"empty": True} for _ in range(first_day.weekday())]
-    release_days: list[Dict] = []
-    for day in range(1, days_in_month + 1):
-        current = datetime(month_ref.year, month_ref.month, day)
-        key = current.date().isoformat()
-        day_items = releases_by_day.get(key, [])
-        cell = {
-            "empty": False,
-            "day": day,
-            "date": key,
-            "label": f"{month_ref.month:02d}.{day:02d}",
-            "count": len(day_items),
-            "releases": day_items[:2],
-            "has_items": bool(day_items),
-        }
-        cells.append(cell)
-        if day_items:
-            release_days.append(cell)
-
-    while len(cells) % 7:
-        cells.append({"empty": True})
-
-    return {
-        "title": f"{month_ref.year}年{month_ref.month}月",
-        "weekdays": ["一", "二", "三", "四", "五", "六", "日"],
-        "cells": cells,
-        "release_days": release_days,
-    }
-
-
 @app.route("/api/release-calendar/refresh", methods=["POST"])
 def api_release_calendar_refresh():
     try:
@@ -8308,14 +8141,6 @@ def before_request():
     return unauthorized_response()
 
 
-@app.after_request
-def add_no_cache_headers(response):
-    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    response.headers["Pragma"] = "no-cache"
-    response.headers["Expires"] = "0"
-    return response
-
-
 @app.route("/healthz")
 def healthz():
     return jsonify({"ok": True})
@@ -8378,7 +8203,6 @@ def index():
     calendar_payload = release_calendar_payload()
     context["calendar_releases"] = calendar_payload["items"]
     context["calendar_source"] = calendar_payload
-    context["calendar_month"] = release_calendar_month(calendar_payload["items"])
     return render_template("index.html", **context)
 
 
@@ -8489,9 +8313,6 @@ def settings():
     aliases = parse_cd2_path_alias_lines(request.form.get("cd2_path_aliases_text", cfg.get("cd2_path_aliases_text", "")))
     cfg["cd2_path_aliases"] = aliases or cd2_path_aliases_from_cfg(DEFAULT_CONFIG)
     cfg["cd2_path_aliases_text"] = cd2_path_aliases_to_text(cfg)
-    cfg["cd2_upload_match_mode"] = cd2_upload_match_mode_from_cfg({
-        "cd2_upload_match_mode": request.form.get("cd2_upload_match_mode", cfg.get("cd2_upload_match_mode"))
-    })
     cfg["cd2_remote_source_dirs"] = parse_cd2_remote_source_dirs(request.form.get("cd2_remote_source_dirs_text", cfg.get("cd2_remote_source_dirs_text", "")))
     cfg["cd2_remote_source_dirs_text"] = cd2_remote_source_dirs_to_text(cfg)
     cfg["cd2_manual_pull_enabled"] = "cd2_manual_pull_enabled" in request.form
