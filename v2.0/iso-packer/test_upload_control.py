@@ -11,37 +11,57 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import app
-from upload_control import BEIJING, parse_manual_until, parse_pause_windows, upload_control_status
+from test_support import setUpModule, tearDownModule  # noqa: F401
+
+
+import test_support
+from upload_control import BEIJING, parse_manual_until, parse_rapid_schedule, rapid_pause_windows, upload_control_status
 
 
 class UploadScheduleTests(unittest.TestCase):
     def at(self, value):
         return datetime.fromisoformat(value).replace(tzinfo=BEIJING)
 
-    def test_default_off_and_no_implicit_daily_windows(self):
-        status = upload_control_status(app.DEFAULT_CONFIG, current=self.at("2026-10-22T00:00"))
+    def test_default_avoids_nas_rapid_upload_every_six_hours(self):
+        cfg = dict(app.DEFAULT_CONFIG, cd2_upload_schedule_enabled=True)
+        windows = upload_control_status(cfg, current=self.at("2026-10-22T03:00"))["windows"]
+        self.assertEqual([w["start"] + "-" + w["end"] for w in windows],
+                         ["00:00-02:00", "06:00-08:00", "12:00-14:00", "18:00-20:00"])
+        status = upload_control_status(cfg, current=self.at("2026-10-22T06:30"))
+        self.assertTrue(status["effective_paused"])
+        self.assertEqual(status["reason"], "schedule")
+        self.assertEqual(status["next_transition"], "2026-10-22T08:00:00+08:00")
+        status = upload_control_status(cfg, current=self.at("2026-10-22T08:00"))
+        self.assertFalse(status["effective_paused"])
+        self.assertEqual(status["next_transition"], "2026-10-22T12:00:00+08:00")
+        self.assertEqual(status["scope"], "own_uploads")
+
+    def test_schedule_off_never_pauses(self):
+        cfg = dict(app.DEFAULT_CONFIG, cd2_upload_schedule_enabled=False)
+        status = upload_control_status(cfg, current=self.at("2026-10-22T00:30"))
         self.assertFalse(status["effective_paused"])
         self.assertEqual(status["windows"], [])
 
-    def test_multiple_overlap_and_cross_midnight_windows(self):
-        cfg = {"cd2_upload_schedule_enabled": True, "cd2_upload_pause_windows": parse_pause_windows("23:30-00:45\n00:30-01:15\n06:00-08:30")}
-        status = upload_control_status(cfg, current=self.at("2026-10-22T23:45"))
-        self.assertTrue(status["effective_paused"])
-        self.assertEqual(status["next_transition"], "2026-10-23T01:15:00+08:00")
-        self.assertFalse(upload_control_status(cfg, current=self.at("2026-10-23T01:15"))["effective_paused"])
+    def test_gap_that_crosses_midnight(self):
+        self.assertEqual(rapid_pause_windows(7, 4)[-1], {"start": "21:00", "end": "01:00"})
+        cfg = {"cd2_upload_schedule_enabled": True, "cd2_upload_rapid_interval_hours": 7, "cd2_upload_safe_gap_hours": 4}
+        self.assertTrue(upload_control_status(cfg, current=self.at("2026-10-22T23:30"))["effective_paused"])
+        self.assertFalse(upload_control_status(cfg, current=self.at("2026-10-22T20:59"))["effective_paused"])
+        self.assertFalse(upload_control_status(cfg, current=self.at("2026-10-23T04:00"))["effective_paused"])
 
     def test_utc_host_time_is_converted_to_beijing(self):
-        cfg = {"cd2_upload_schedule_enabled": True, "cd2_upload_pause_windows": [{"start": "06:00", "end": "06:45"}]}
-        status = upload_control_status(cfg, current=datetime(2026, 10, 21, 22, 10, tzinfo=timezone.utc))
+        cfg = dict(app.DEFAULT_CONFIG, cd2_upload_schedule_enabled=True)
+        status = upload_control_status(cfg, current=datetime(2026, 10, 21, 22, 30, tzinfo=timezone.utc))
         self.assertTrue(status["effective_paused"])
-        self.assertEqual(status["next_transition"], "2026-10-22T06:45:00+08:00")
+        self.assertEqual(status["next_transition"], "2026-10-22T08:00:00+08:00")
 
     def test_manual_until_and_schedule_use_union(self):
-        cfg = {"cd2_upload_manual_paused": True, "cd2_upload_manual_until": "2026-10-22T07:30:00+08:00", "cd2_upload_schedule_enabled": True, "cd2_upload_pause_windows": [{"start": "07:00", "end": "08:00"}]}
-        status = upload_control_status(cfg, current=self.at("2026-10-22T07:15"))
+        cfg = dict(app.DEFAULT_CONFIG, cd2_upload_schedule_enabled=True, cd2_upload_manual_paused=True,
+                   cd2_upload_manual_until="2026-10-22T07:00:00+08:00")
+        status = upload_control_status(cfg, current=self.at("2026-10-22T06:15"))
         self.assertEqual(status["reason"], "manual_and_schedule")
         self.assertEqual(status["next_transition"], "2026-10-22T08:00:00+08:00")
-        status = upload_control_status(cfg, current=self.at("2026-10-22T07:45"))
+        status = upload_control_status(cfg, current=self.at("2026-10-22T07:30"))
         self.assertFalse(status["manual_paused"])
         self.assertTrue(status["effective_paused"])
 
@@ -52,19 +72,21 @@ class UploadScheduleTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse_manual_until(invalid, current=current)
 
-    def test_invalid_or_ambiguous_windows_are_rejected(self):
-        for invalid in ("24:00-01:00", "11:60-12:30", "06:00-06:00", "6:00-07:00", [{"start": "00:00"}], [None]):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                parse_pause_windows(invalid)
+    def test_invalid_schedule_is_rejected(self):
+        self.assertEqual(parse_rapid_schedule("6", "2"), (6, 2))
+        for interval, gap in ((0, 1), (25, 2), (6, 0), (6, 6), (6, 7), ("x", 2), (6, "1.5")):
+            with self.subTest(interval=interval, gap=gap), self.assertRaises(ValueError):
+                parse_rapid_schedule(interval, gap)
 
 
 class FakeUploadClient:
     def __init__(self):
         self.uploads = {
-            "project": {"destPath": "/115/Movie.iso", "statusEnum": 3},
+            "project": {"destPath": "/115/mkiso/Movie.iso", "statusEnum": 3},
             "other": {"destPath": "/115/Document.zip", "statusEnum": 7},
-            "user-paused": {"destPath": "/115/Paused.iso", "statusEnum": 4},
-            "finished": {"destPath": "/115/Done.iso", "statusEnum": 5},
+            "nas": {"destPath": "/115/nas/Other.iso", "statusEnum": 3},
+            "user-paused": {"destPath": "/115/mkiso/Paused.iso", "statusEnum": 4},
+            "finished": {"destPath": "/115/mkiso/Done.iso", "statusEnum": 5},
         }
         self.pause_calls = []
         self.resume_calls = []
@@ -100,7 +122,11 @@ class UploadControllerTests(unittest.TestCase):
         app.state = {"items": {}, "active": None, "events": [], "cd2": {}}
         app._worker_process_child = False
         self.cfg = copy.deepcopy(app.DEFAULT_CONFIG)
-        self.cfg.update({"cd2_api_enabled": True, "cd2_upload_manual_paused": True, "cd2_mount_root": str(self.root / "mount"), "output_dir": str(self.root / "output"), "watch_dir": str(self.root / "watch"), "web_secret_key": "test-secret", "enabled": False})
+        self.cfg.update({"cd2_api_enabled": True, "cd2_upload_manual_paused": True, "cd2_upload_schedule_enabled": False,
+                         "cd2_mount_root": str(self.root / "mount"), "cd2_target_dir": str(self.root / "mount" / "mkiso"),
+                         "cd2_path_aliases": [{"local": str(self.root / "mount"), "remote": "/115"}],
+                         "output_dir": str(self.root / "output"), "watch_dir": str(self.root / "watch"),
+                         "web_secret_key": "test-secret", "enabled": False})
         for directory in ("mount", "output", "watch"):
             (self.root / directory).mkdir()
         app._process_config = self.cfg
@@ -117,14 +143,16 @@ class UploadControllerTests(unittest.TestCase):
             setattr(app, name, value)
         self.directory.cleanup()
 
-    def test_pause_all_visible_upload_types_and_preserve_user_pauses(self):
+    def test_pause_only_own_uploads_and_preserve_user_pauses(self):
         result = app.reconcile_upload_control(self.cfg)
-        self.assertEqual(set(self.client.pause_calls[0]), {"project", "other"})
+        self.assertEqual(self.client.pause_calls, [["project"]])
+        self.assertEqual(self.client.uploads["nas"]["statusEnum"], 3)
+        self.assertEqual(self.client.uploads["other"]["statusEnum"], 7)
         self.assertTrue(result["remote_pause_confirmed"])
-        self.assertEqual(result["owned_paused_count"], 2)
+        self.assertEqual(result["owned_paused_count"], 1)
         self.cfg["cd2_upload_manual_paused"] = False
         result = app.reconcile_upload_control(self.cfg)
-        self.assertEqual(set(self.client.resume_calls[0]), {"project", "other"})
+        self.assertEqual(self.client.resume_calls, [["project"]])
         self.assertEqual(self.client.uploads["user-paused"]["statusEnum"], 4)
         self.assertEqual(result["owned_paused_count"], 0)
 
@@ -132,11 +160,12 @@ class UploadControllerTests(unittest.TestCase):
         self.client.confirm_pause = False
         result = app.reconcile_upload_control(self.cfg)
         self.assertFalse(result["remote_pause_confirmed"])
-        self.assertEqual(result["pending_upload_count"], 2)
+        self.assertEqual(result["pending_upload_count"], 1)
 
-    def test_new_uploads_are_paused_during_next_reconciliation(self):
+    def test_new_own_uploads_are_paused_during_next_reconciliation(self):
         app.reconcile_upload_control(self.cfg)
-        self.client.uploads["later"] = {"destPath": "/115/Later.mkv", "statusEnum": 3}
+        self.client.uploads["later"] = {"destPath": "/115/mkiso/Later.iso", "statusEnum": 3}
+        self.client.uploads["nas-later"] = {"destPath": "/115/nas/Later.iso", "statusEnum": 3}
         app.reconcile_upload_control(self.cfg)
         self.assertEqual(self.client.pause_calls[-1], ["later"])
 
@@ -148,17 +177,17 @@ class UploadControllerTests(unittest.TestCase):
         self.assertEqual(app.state["cd2"]["upload_control_owned"], saved["cd2"]["upload_control_owned"])
         self.cfg["cd2_upload_manual_paused"] = False
         app.reconcile_upload_control(self.cfg)
-        self.assertEqual(set(self.client.resume_calls[-1]), {"project", "other"})
+        self.assertEqual(self.client.resume_calls[-1], ["project"])
 
-    def test_missing_or_reused_key_never_resumes_an_unrelated_upload(self):
+    def test_vanished_or_reused_key_is_dropped_without_resuming(self):
+        self.client.uploads["second"] = {"destPath": "/115/mkiso/Second.iso", "statusEnum": 3}
         app.reconcile_upload_control(self.cfg)
         self.client.uploads.pop("project")
-        self.client.uploads["other"]["destPath"] = "/115/Unrelated.zip"
+        self.client.uploads["second"]["destPath"] = "/115/Unrelated.zip"
         self.cfg["cd2_upload_manual_paused"] = False
         result = app.reconcile_upload_control(self.cfg)
         self.assertEqual(self.client.resume_calls, [])
-        self.assertEqual(result["owned_paused_count"], 1)
-        self.assertIn("确认", result["last_error"])
+        self.assertEqual(result["owned_paused_count"], 0)
 
     def test_disconnect_keeps_local_gate_and_never_claims_confirmed(self):
         self.client.offline = True
@@ -175,25 +204,45 @@ class UploadControllerTests(unittest.TestCase):
                 app.transfer_iso_to_mount(source, self.cfg)
         self.assertTrue(source.exists())
 
-    def test_pause_between_copy_chunks_keeps_local_and_removes_partial_mount_file(self):
+    def test_pause_during_copy_finishes_the_file_instead_of_leaving_half(self):
         source, target = self.root / "output" / "Movie.iso", self.root / "mount" / "Movie.iso"
         source.write_bytes(b"x" * 1024)
         self.cfg["cd2_upload_manual_paused"] = False
-        calls = 0
-        original = app.require_upload_allowed
+        original_open = Path.open
 
-        def check(cfg):
-            nonlocal calls
-            calls += 1
-            if calls == 3:
+        def pause_when_target_opens(path, mode="r", *args, **kwargs):
+            handle = original_open(path, mode, *args, **kwargs)
+            if path == target:
                 self.cfg["cd2_upload_manual_paused"] = True
-            original(self.cfg)
+            return handle
 
-        with patch.object(app, "require_upload_allowed", side_effect=check):
-            with self.assertRaises(app.UploadPaused):
-                app.copy_iso_to_mount(source, target, source.stat().st_size)
-        self.assertTrue(source.exists())
-        self.assertFalse(target.exists())
+        with patch.object(Path, "open", pause_when_target_opens):
+            self.assertTrue(app.copy_iso_to_mount(source, target, source.stat().st_size))
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+
+    def test_copy_never_reads_the_mounted_file_back(self):
+        source, target = self.root / "output" / "Movie.iso", self.root / "mount" / "Movie.iso"
+        source.write_bytes(b"x" * 1024)
+        self.cfg["cd2_upload_manual_paused"] = False
+        with patch.object(app, "validate_iso", side_effect=AssertionError("read the mounted ISO back")):
+            self.assertTrue(app.copy_iso_to_mount(source, target, source.stat().st_size))
+
+    def test_finish_check_refreshes_once_then_compares_size(self):
+        target = self.root / "mount" / "mkiso" / "Movie.iso"
+        target.parent.mkdir()
+        target.write_bytes(b"x" * 10)
+        refreshed = []
+        self.client.get_sub_files = lambda path, force_refresh=False: refreshed.append((path, force_refresh)) or []
+        check = test_support.REAL_CLOUD_ISO_MATCHES
+        with patch.object(app, "force_expire_cd2_dir_cache", return_value=True):
+            self.assertEqual(check(self.cfg, str(target), 10), (True, ""))
+            matched, message = check(self.cfg, str(target), 11)
+            self.assertIsNone(check(self.cfg, str(target.with_name("Missing.iso")), 10)[0])
+        self.assertFalse(matched)
+        self.assertIn("不一致", message)
+        self.assertEqual(refreshed[0], ("/115/mkiso", True))
+        with patch.object(app, "get_cd2_client", return_value=None):
+            self.assertIsNone(check(self.cfg, str(target), 10)[0])
 
     def test_manual_control_persists_and_rejects_past_until(self):
         app.save_config(self.cfg)

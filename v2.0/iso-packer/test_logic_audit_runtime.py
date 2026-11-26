@@ -15,6 +15,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app
+from test_support import setUpModule, tearDownModule  # noqa: F401
+
+
 from worker_runtime import ProcessWorker, WorkerLease, WorkerUnavailable
 
 
@@ -194,7 +197,7 @@ class UploadControllerInterleavingAuditTests(unittest.TestCase):
         self.cfg.update({
             "enabled": True, "cd2_api_enabled": True, "cd2_api_password": "offline-fixture",
             "cd2_upload_manual_paused": False, "cd2_upload_manual_until": "",
-            "cd2_upload_schedule_enabled": False, "cd2_upload_pause_windows": [],
+            "cd2_upload_schedule_enabled": False, "cd2_target_dir": "/115/finished",
         })
         self.data = {"items": {}, "active": None, "events": [], "cd2": {}}
         for name, value in {

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 DEFAULT_CONFIG = {
-    "config_schema_version": 2,
+    "config_schema_version": 3,
     "watch_dir": "/watch",
     "output_dir": "/output",
     "delete_source_after_success": True,
@@ -16,8 +16,9 @@ DEFAULT_CONFIG = {
     "cd2_wait_upload_complete": True,
     "cd2_upload_manual_paused": False,
     "cd2_upload_manual_until": "",
-    "cd2_upload_schedule_enabled": False,
-    "cd2_upload_pause_windows": [],
+    "cd2_upload_schedule_enabled": True,
+    "cd2_upload_rapid_interval_hours": 6,
+    "cd2_upload_safe_gap_hours": 2,
     "cd2_mount_root": "/CloudNAS/CloudDrive",
     "cd2_target_dir": "/CloudNAS/CloudDrive/00-未整理/00-mkiso",
     "cd2_require_mount": True,

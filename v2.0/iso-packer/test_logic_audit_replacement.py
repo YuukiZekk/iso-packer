@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import app
+from test_support import setUpModule, tearDownModule  # noqa: F401
 
 
 class ArtifactOwnershipTests(unittest.TestCase):

@@ -31,28 +31,24 @@ function harness() {
     },
   };
   const filename = path.join(__dirname, "../static/js/upload-controls.js");
-  const source = fs.readFileSync(filename, "utf8").replace(/\}\)\(\);\s*$/, "window.testUploads = { parseWindows, pauseUntilIso, statusSummary, setupControls }; })();");
+  const source = fs.readFileSync(filename, "utf8").replace(/\}\)\(\);\s*$/, "window.testUploads = { rapidWindows, windowsText, pauseUntilIso, statusSummary, setupControls }; })();");
   vm.runInNewContext(source, context, { filename });
   return { ...context.window.testUploads, requests, notifications, nodes, buttons, root };
 }
 
 function control(extra = {}) {
-  return { scope: "all_cd2_uploads", effective_paused: false, manual_paused: false, windows: [], reason: "none", ...extra };
+  return { scope: "own_uploads", effective_paused: false, manual_paused: false, windows: [], reason: "none", ...extra };
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-test("daily pause windows support midnight and reject invalid or empty enabled plans", () => {
+test("rapid-upload schedule matches the server rule and rejects bad values", () => {
   const h = harness();
-  const windows = h.parseWindows("23:30-00:20\n06:10 - 06:40\n23:30-00:20", true);
-  assert.equal(windows.length, 2);
-  assert.equal(windows[0].start, "23:30");
-  assert.equal(windows[0].end, "00:20");
-  for (const value of ["", "24:00-01:00", "00:00-00:00", "01:00-", "01:00-01:99"]) {
-    assert.throws(() => h.parseWindows(value, true));
+  assert.equal(h.windowsText(h.rapidWindows(6, 2)), "00:00–02:00、06:00–08:00、12:00–14:00、18:00–20:00");
+  assert.equal(h.windowsText(h.rapidWindows("7", "4")).split("、").at(-1), "21:00–01:00（次日）");
+  for (const [interval, gap] of [[0, 1], [25, 2], [6, 0], [6, 6], [6, 1.5], ["", 2]]) {
+    assert.throws(() => h.rapidWindows(interval, gap));
   }
-  assert.equal(h.parseWindows("", false).length, 0);
-  assert.throws(() => h.parseWindows(Array(49).fill("01:00-02:00").join("\n"), true));
 });
 
 test("custom resume time is sent as Beijing time regardless of client timezone", () => {
@@ -66,8 +62,8 @@ test("custom resume time is sent as Beijing time regardless of client timezone",
 
 test("an unconfirmed remote pause is never displayed as paused", () => {
   const h = harness();
-  assert.match(h.statusSummary(control({ effective_paused: true, remote_pause_confirmed: false })), /暂停待确认/);
-  assert.match(h.statusSummary(control({ effective_paused: true, remote_pause_confirmed: true })), /暂停已确认/);
+  assert.match(h.statusSummary(control({ effective_paused: true, remote_pause_confirmed: false })), /等待 CD2 确认/);
+  assert.match(h.statusSummary(control({ effective_paused: true, remote_pause_confirmed: true })), /上传已暂停/);
 });
 
 test("a slow pre-action refresh cannot overwrite a confirmed manual pause", async () => {
@@ -83,7 +79,7 @@ test("a slow pre-action refresh cannot overwrite a confirmed manual pause", asyn
   await flush();
   h.requests[1].resolve({ upload_control: control() });
   await flush();
-  assert.match(h.nodes.status.textContent, /暂停已确认/);
+  assert.match(h.nodes.status.textContent, /上传已暂停/);
   assert.equal(h.buttons[0].disabled, false);
 });
 
@@ -101,15 +97,15 @@ test("failed mutation leaves an unknown state and shows an error toast", async (
   assert.equal(h.notifications.at(-1).isError, true);
 });
 
-test("manual resume preserves the server response when a daily window still applies", async () => {
+test("manual resume preserves the server response when the rapid-upload gap still applies", async () => {
   const h = harness();
   h.setupControls(h.root);
   h.requests[0].resolve({ upload_control: control({ effective_paused: true, manual_paused: true, reason: "manual" }) });
   await flush();
   h.buttons[1].handlers.click();
   assert.deepEqual(JSON.parse(h.requests[1].options.body), { action: "resume" });
-  h.requests[1].resolve({ upload_control: control({ effective_paused: true, remote_pause_confirmed: true, reason: "schedule", schedule_enabled: true, windows: [{ start: "23:30", end: "00:20" }] }) });
+  h.requests[1].resolve({ upload_control: control({ effective_paused: true, remote_pause_confirmed: true, reason: "schedule", schedule_enabled: true, windows: [{ start: "06:00", end: "08:00" }] }) });
   await flush();
-  assert.match(h.nodes.status.textContent, /暂停已确认/);
-  assert.match(h.nodes.detail.textContent, /每日暂停窗口/);
+  assert.match(h.nodes.status.textContent, /上传已暂停/);
+  assert.match(h.nodes.detail.textContent, /避开网盘秒传时段.*每天暂停：06:00–08:00/);
 });

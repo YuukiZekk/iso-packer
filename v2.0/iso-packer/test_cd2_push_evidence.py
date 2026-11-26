@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app
+from test_support import setUpModule, tearDownModule  # noqa: F401
 
 
 class ImmediateTimer:
@@ -115,8 +116,9 @@ class CD2PushIntegrationTests(unittest.TestCase):
         for preview, enabled in ((True, True), (False, False)):
             with self.subTest(preview=preview, enabled=enabled):
                 self.cfg["enabled"] = enabled
+                self.cfg["cd2_remote_source_dirs"] = ["/115/source"]
                 with patch.dict(os.environ, {"ISO_PACKER_DISABLE_WORKER": "1" if preview else "0"}), patch.object(app.threading, "Timer", ImmediateTimer), patch.object(app, "scan_once") as scan, patch.object(app, "refresh_cd2_directory") as refresh, patch.object(app, "recheck_waiting_cd2_uploads") as recheck:
-                    app.schedule_cd2_push_recheck(self.cfg, {"type": "FILE_SYSTEM_CHANGE", "path": str(self.target)})
+                    app.schedule_cd2_push_recheck(self.cfg, {"type": "FILE_SYSTEM_CHANGE", "path": "/115/source/Movie"})
                 scan.assert_not_called()
                 refresh.assert_not_called()
                 recheck.assert_called_once()

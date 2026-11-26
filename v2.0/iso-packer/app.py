@@ -50,7 +50,7 @@ from core import (
     status_label,
 )
 from release_calendar_fetcher import apply_tmdb_result, refresh_release_calendar_cache, tmdb_get_json, tmdb_search_movie, tmdb_settings
-from upload_control import beijing_now, parse_manual_until, parse_pause_windows, pause_windows_text, upload_control_status
+from upload_control import beijing_now, parse_manual_until, parse_rapid_schedule, upload_control_status
 
 try:
     from clouddrive2_client import CloudDriveClient
@@ -171,7 +171,6 @@ ISO_PACK_TIMEOUT_SECONDS = 24 * 60 * 60
 ISO_PACK_STALL_SECONDS = 30 * 60
 ISO_VALIDATE_TIMEOUT_SECONDS = 10 * 60
 ISO_TRANSFER_TIMEOUT_SECONDS = 24 * 60 * 60
-ISO_TRANSFER_STALL_SECONDS = 30 * 60
 FAILURE_LABELS = {
     "insufficient_space": "空间不足",
     "output_exists": "输出ISO已存在",
@@ -581,25 +580,16 @@ def exclusive_file_operation_copy(source, target):
     reject_file_operation_links(source)
     reject_file_operation_links(target)
     mount = Path(str(cfg.get("cd2_mount_root") or DEFAULT_CONFIG["cd2_mount_root"]))
-    touches_mount = path_in_root(source, mount) or path_in_root(target, mount)
     created_identity = None
     try:
-        if touches_mount:
+        # Writing into the mount starts an upload; check the pause once before
+        # creating the file, never halfway (see copy_iso_to_mount).
+        if path_in_root(target, mount):
             require_upload_allowed(current_upload_control_config(cfg))
         with source.open("rb") as src, target.open("xb") as dst:
             created_identity = file_operation_identity(target)
-            while True:
-                if touches_mount:
-                    require_upload_allowed(current_upload_control_config(cfg))
-                block = src.read(16 * 1024 * 1024)
-                if not block:
-                    break
-                if touches_mount:
-                    require_upload_allowed(current_upload_control_config(cfg))
-                dst.write(block)
+            shutil.copyfileobj(src, dst, 16 * 1024 * 1024)
         shutil.copystat(source, target)
-        if touches_mount:
-            require_upload_allowed(current_upload_control_config(cfg))
     except Exception:
         if created_identity is not None:
             try:
@@ -608,33 +598,6 @@ def exclusive_file_operation_copy(source, target):
                     target.unlink()
             except OSError:
                 pass
-        raise
-    return str(target)
-
-
-def guarded_file_copy(source, target):
-    cfg = _process_config or DEFAULT_CONFIG
-    target = Path(target)
-    mount = Path(str(cfg.get("cd2_mount_root") or DEFAULT_CONFIG["cd2_mount_root"]))
-    if not path_in_root(target, mount):
-        result = shutil.copy2(source, target)
-        if path_in_root(Path(source), mount):
-            require_upload_allowed(current_upload_control_config(cfg))
-        return result
-    require_upload_allowed(cfg)
-    try:
-        with Path(source).open("rb") as src, target.open("xb") as dst:
-            while True:
-                require_upload_allowed(current_upload_control_config(cfg))
-                block = src.read(16 * 1024 * 1024)
-                if not block:
-                    break
-                require_upload_allowed(current_upload_control_config(cfg))
-                dst.write(block)
-        shutil.copystat(source, target)
-        require_upload_allowed(current_upload_control_config(cfg))
-    except UploadPaused:
-        target.unlink(missing_ok=True)
         raise
     return str(target)
 
@@ -727,7 +690,7 @@ def _run_file_operation_task(task_id: str, action: str, sources: list[Path], des
     try:
         cfg = load_config()
         mount = Path(str(cfg.get("cd2_mount_root") or DEFAULT_CONFIG["cd2_mount_root"]))
-        if (destination and path_in_root(destination, mount)) or any(path_in_root(source, mount) for source in sources):
+        if destination and path_in_root(destination, mount):
             require_upload_allowed(cfg)
         if destination and action in {"copy", "move"}:
             verify_file_operation_guard(guards["destination"], cfg)
@@ -738,7 +701,7 @@ def _run_file_operation_task(task_id: str, action: str, sources: list[Path], des
                 verify_file_operation_guard(guards["sources"][index - 1], cfg, source=True)
                 if destination:
                     verify_file_operation_guard(guards["destination"], cfg)
-                if (destination and path_in_root(destination, mount)) or path_in_root(source, mount):
+                if destination and path_in_root(destination, mount):
                     require_upload_allowed(current_upload_control_config(cfg))
                 if not source.exists():
                     raise FileNotFoundError("源路径不存在")
@@ -1151,7 +1114,6 @@ def _load_config_unlocked() -> Dict:
     cfg["cd2_path_aliases_text"] = cd2_path_aliases_to_text(cfg)
     cfg["cd2_remote_source_dirs"] = parse_cd2_remote_source_dirs(cfg.get("cd2_remote_source_dirs"))
     cfg["cd2_remote_source_dirs_text"] = cd2_remote_source_dirs_to_text(cfg)
-    cfg["cd2_upload_pause_windows_text"] = pause_windows_text(cfg.get("cd2_upload_pause_windows"))
     if not cfg.get("web_secret_key"):
         cfg["web_secret_key"] = secrets.token_urlsafe(32)
         migrated = True
@@ -1170,6 +1132,10 @@ def migrate_config_schema(cfg: Dict, raw: Dict) -> bool:
     if raw_version < 2:
         cfg["cd2_transfer_enabled"] = True
         cfg["cd2_wait_upload_complete"] = True
+        changed = True
+    if raw_version < 3:
+        # Custom daily windows were replaced by the NAS rapid-upload schedule.
+        cfg["cd2_upload_schedule_enabled"] = True
         changed = True
     if cfg.get("config_schema_version") != target_version:
         cfg["config_schema_version"] = target_version
@@ -2843,7 +2809,9 @@ def cd2_auto_pull_active_count() -> int:
         status = item.get("status") or ""
         if item.get("cd2_pull_mode") != "auto":
             continue
-        if not item.get("cd2_pull_source") or item.get("cd2_pull_finished_at"):
+        # A pulled disc stays counted until it is packed and uploaded, so
+        # auto pull never runs ahead of the one-at-a-time upload.
+        if not item.get("cd2_pull_source"):
             continue
         if status in TERMINAL_STATUSES:
             continue
@@ -4241,6 +4209,33 @@ def fail_cd2_upload_item(item: Dict, code: str, message: str, failed_at: str) ->
     state["events"] = state["events"][-200:]
 
 
+def cloud_iso_matches(cfg: Dict, target: str, expected_size: int) -> tuple[Optional[bool], str]:
+    """After CD2 reports Finish: refresh the target dir once, then compare name and size.
+
+    Returns None when it cannot be checked yet (refresh failed, file not listed).
+    """
+    path = Path(target)
+    remote_dir = cd2_remote_path_for_refresh(str(path.parent), cfg)
+    if cfg.get("cd2_api_enabled") and remote_dir:
+        client = get_cd2_client(cfg)
+        if client is None:
+            return None, f"刷新网盘目录失败（{cd2_client_cache.get('last_error') or 'CD2 API 未连接'}）"
+        try:
+            force_expire_cd2_dir_cache(client, remote_dir)
+            list_cd2_sub_files(client, remote_dir, force_refresh=True)
+        except Exception as exc:
+            return None, f"刷新网盘目录失败（{cd2_error_message(exc)}）"
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return None, "刷新后网盘目录里还看不到这个文件"
+    except OSError as exc:
+        return None, f"读取网盘文件大小失败（{exc}）"
+    if expected_size > 0 and size != expected_size:
+        return False, f"网盘上的文件大小 {size} 与本机 ISO {expected_size} 不一致"
+    return True, ""
+
+
 def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[Dict]) -> None:
     if not cfg.get("cd2_wait_upload_complete"):
         return
@@ -4250,6 +4245,7 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
     checked_at = str((cd2_status or {}).get("checked_at") or "")
     log_messages = []
     deferred_cleanup = []
+    finished = []
     with lock:
         items = state.get("items", {})
         for key, item in items.items():
@@ -4274,10 +4270,7 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
                 log_messages.append(f"CD2 上传失败: {item.get('target') or key}")
                 continue
             if evidence and cd2_upload_done(evidence):
-                finish_cd2_upload_item(item, evidence, now_value)
-                if item.get("delete_source_pending") or item.get("replacement_cleanup_pending"):
-                    deferred_cleanup.append((key, dict(item)))
-                log_messages.append(f"CD2 上传完成（PushMessage 明确 Finish）: {item.get('target') or key}")
+                finished.append((key, claim.get("generation"), evidence))
                 continue
             if not connected:
                 item["error"] = f"监控 CloudDrive 上传队列：{wait_error}"
@@ -4296,11 +4289,7 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
                 item["error"] = "CD2 API 返回上传终态，但尚未确认其属于本次转存任务，继续保留本机 ISO"
                 continue
             if upload and cd2_upload_done(upload):
-                upload = dict(upload, evidence_source="queue")
-                finish_cd2_upload_item(item, upload, now_value)
-                if item.get("delete_source_pending") or item.get("replacement_cleanup_pending"):
-                    deferred_cleanup.append((key, dict(item)))
-                log_messages.append(f"CD2 上传完成: {item.get('target') or key}")
+                finished.append((key, claim.get("generation"), dict(upload, evidence_source="queue")))
                 continue
             if upload and cd2_upload_failed(upload):
                 message = upload.get("error") or upload.get("human") or upload.get("summary") or "CD2 API 报告上传失败"
@@ -4317,6 +4306,33 @@ def check_waiting_cd2_uploads(cfg: Dict, upload_map: Dict, cd2_status: Optional[
                     clear_failure(item)
                 item["error"] = "监控 CloudDrive 上传队列：CD2 API 当前未返回对应任务，等待下次刷新"
         save_state_locked()
+    for key, generation, upload in finished:
+        with lock:
+            item = state.get("items", {}).get(key) or {}
+            target = str(item.get("target") or "")
+            expected = int((item.get("cd2_upload_claim") or {}).get("expected_size") or 0)
+            if float(item.get("cd2_finish_retry_at") or 0) > time.time():
+                continue
+        matched, message = cloud_iso_matches(cfg, target, expected)
+        with lock:
+            item = state.get("items", {}).get(key)
+            if not item or item.get("status") != "waiting_cd2_upload" or (item.get("cd2_upload_claim") or {}).get("generation") != generation:
+                continue
+            if matched is None:
+                # Each check refreshes the cloud dir, so do not repeat it every scan.
+                item["cd2_finish_retry_at"] = time.time() + 300
+                item["error"] = f"CD2 已报告上传完成，{message}，5 分钟后再核对"
+            elif not matched:
+                item["cd2_upload"] = upload
+                fail_cd2_upload_item(item, "cd2_upload_failed", message, now())
+                log_messages.append(f"CD2 上传后核对失败: {target} ({message})")
+            else:
+                item.pop("cd2_finish_retry_at", None)
+                finish_cd2_upload_item(item, upload, now())
+                if item.get("delete_source_pending") or item.get("replacement_cleanup_pending"):
+                    deferred_cleanup.append((key, dict(item)))
+                log_messages.append(f"CD2 上传完成，网盘文件名和大小一致: {target}")
+            save_state_locked()
     for key, item_snapshot in deferred_cleanup:
         with lock:
             current = state.get("items", {}).get(key)
@@ -4533,8 +4549,17 @@ def call_upload_control_keys(client, action: str, keys: list[str]) -> None:
     wrapper(keys)
 
 
+def is_own_upload(info: Dict, cfg: Dict) -> bool:
+    """Uploads this service started: ISO files under the configured CD2 target dir."""
+    path = str(info.get("path") or "")
+    if not is_strict_iso_path(path):
+        return False
+    roots = [root.casefold().rstrip("/") + "/" for root in upload_lookup_keys(str(cfg.get("cd2_target_dir") or ""), cfg) if root]
+    return any(key.casefold().startswith(root) for key in upload_lookup_keys(path, cfg) for root in roots)
+
+
 def reconcile_upload_control(cfg: Dict) -> Dict:
-    """Pause all visible uploads by key; resume only durable, owned pauses."""
+    """Pause this service's own uploads by key; resume only the pauses it made."""
     if not upload_control_lock.acquire(blocking=False):
         return upload_control_payload(cfg)
     try:
@@ -4558,7 +4583,7 @@ def reconcile_upload_control(cfg: Dict) -> Dict:
             if upload_control_binding(fresh_cfg) != binding:
                 raise RuntimeError("CD2 连接配置已变化，等待下一次确认")
             desired = upload_control_status(fresh_cfg)
-            active = {key: info for key, info in uploads.items() if not cd2_upload_control_is_terminal(info)}
+            active = {key: info for key, info in uploads.items() if not cd2_upload_control_is_terminal(info) and is_own_upload(info, fresh_cfg)}
             if desired["effective_paused"]:
                 targets = {key: info for key, info in active.items() if not upload_is_paused(info)}
                 if targets:
@@ -4582,7 +4607,7 @@ def reconcile_upload_control(cfg: Dict) -> Dict:
                             owned = copy.deepcopy(current_owned)
                             save_state_locked()
                     uploads = fetch_upload_control_queue(client)
-                    active = {key: info for key, info in uploads.items() if not cd2_upload_control_is_terminal(info)}
+                    active = {key: info for key, info in uploads.items() if not cd2_upload_control_is_terminal(info) and is_own_upload(info, fresh_cfg)}
                 pending = sum(not upload_is_paused(info) for info in active.values())
                 confirmed = pending == 0
             else:
@@ -4596,13 +4621,11 @@ def reconcile_upload_control(cfg: Dict) -> Dict:
                         call_upload_control_keys(client, "resume", resumable)
                 if resumable:
                     uploads = fetch_upload_control_queue(client)
-                # Missing entries stay in the ledger. Their disappearance is
-                # never evidence that a pause/resume completed successfully.
+                # The queue was read completely, so a missing key has nothing
+                # left to resume. Dropping it lets this loop go idle again.
                 for key, record in list(owned.items()):
                     upload = uploads.get(key)
-                    if upload is None:
-                        continue
-                    if normalize_path_text(upload.get("path") or "") != record.get("path") or cd2_upload_control_is_terminal(upload) or not upload_is_paused(upload):
+                    if upload is None or normalize_path_text(upload.get("path") or "") != record.get("path") or cd2_upload_control_is_terminal(upload) or not upload_is_paused(upload):
                         with lock:
                             current_owned = state["cd2"]["upload_control_owned"].get(binding) or {}
                             if current_owned.get(key) == record:
@@ -4638,7 +4661,7 @@ def current_upload_control_config(fallback: Optional[Dict] = None) -> Dict:
 
 def require_upload_allowed(cfg: Dict) -> None:
     if upload_control_status(current_upload_control_config(cfg))["effective_paused"]:
-        raise UploadPaused("上传暂停窗口或手动暂停已生效，ISO 与源目录保留本机")
+        raise UploadPaused("上传暂停中（手动暂停或网盘秒传时段），ISO 与源目录保留在本机")
 
 
 def upload_control_loop() -> None:
@@ -4669,7 +4692,7 @@ def resume_deferred_uploads(cfg: Dict) -> None:
         if not worker_started or not cfg.get("enabled") or env_flag_enabled("ISO_PACKER_DISABLE_WORKER") or upload_control_status(cfg)["effective_paused"]:
             return
         with lock:
-            if state.get("active"):
+            if state.get("active") or previous_upload_pending(cfg):
                 return
             sources = [source for source, item in state.get("items", {}).items() if item.get("status") == "waiting_upload_window"]
         cfg = current_upload_control_config(cfg)
@@ -4745,7 +4768,7 @@ def control_cd2_task(source_text: str, action: str, cfg: Dict):
         if not is_strict_iso_path(target):
             return {"ok": False, "message": "当前任务没有可控的严格 .iso 目标"}, 409
     if action in {"resume_upload", "resume_copy", "restart_copy"} and upload_control_status(cfg)["effective_paused"]:
-        return {"ok": False, "message": "当前处于上传暂停窗口，请先解除手动暂停或等待定时窗口结束"}, 409
+        return {"ok": False, "message": "上传暂停中，请先解除手动暂停或等网盘秒传时段结束"}, 409
 
     invalidate_cd2_upload_cache()
     _upload_map, cd2_status = fetch_cd2_uploads(cfg)
@@ -5562,85 +5585,48 @@ def remove_failed_cd2_transfer_target(final_path: Path) -> None:
 
 
 def copy_iso_to_mount(source: Path, final_path: Path, total: int) -> bool:
+    """Write the local ISO into the CD2 mount. CD2 uploads it after close.
+
+    Pausing is checked only before the file is created: once writing starts
+    it finishes, and the CD2 queue pause holds the upload. Aborting halfway
+    would hand CD2 a truncated ISO to upload and then delete.
+    """
     copied = 0
     last_update = 0.0
     started_at = time.monotonic()
-    last_progress_at = started_at
-    created = False
-    try:
-        require_upload_allowed(current_upload_control_config())
-        with source.open("rb") as src, final_path.open("xb") as dst:
-            created = True
-            while True:
-                require_upload_allowed(current_upload_control_config())
-                chunk = src.read(16 * 1024 * 1024)
-                if not chunk:
-                    break
-                require_upload_allowed(current_upload_control_config())
-                dst.write(chunk)
-                copied += len(chunk)
-                current_time = time.time()
-                monotonic_time = time.monotonic()
-                if monotonic_time - started_at >= ISO_TRANSFER_TIMEOUT_SECONDS:
-                    raise TimeoutError(f"ISO 转存超过 {ISO_TRANSFER_TIMEOUT_SECONDS // 3600} 小时")
-                if copied > 0 and monotonic_time - last_progress_at >= ISO_TRANSFER_STALL_SECONDS:
-                    raise TimeoutError("ISO 转存长时间没有进展")
-                if copied:
-                    last_progress_at = monotonic_time
-                if current_time - last_update >= 2:
-                    percent = 100.0 if total <= 0 else copied * 100 / total
-                    update_active_progress("transfer", final_path, {
-                        "percent": min(percent, 99.9),
-                        "current": copied,
-                        "total": total,
-                        "stage_text": "正在复制 ISO 到 CD2 挂载目录",
-                    })
-                    last_update = current_time
-            require_upload_allowed(current_upload_control_config())
-            dst.flush()
-            os.fsync(dst.fileno())
-    except Exception:
-        if created:
+    require_upload_allowed(current_upload_control_config())
+    with source.open("rb") as src:
+        dst = final_path.open("xb")  # never overwrites an existing file
+        try:
+            with dst:
+                while chunk := src.read(16 * 1024 * 1024):
+                    dst.write(chunk)
+                    copied += len(chunk)
+                    if time.monotonic() - started_at >= ISO_TRANSFER_TIMEOUT_SECONDS:
+                        raise TimeoutError(f"ISO 转存超过 {ISO_TRANSFER_TIMEOUT_SECONDS // 3600} 小时")
+                    if time.time() - last_update >= 2:
+                        update_active_progress("transfer", final_path, {
+                            "percent": 100.0 if total <= 0 else min(copied * 100 / total, 99.9),
+                            "current": copied,
+                            "total": total,
+                            "stage_text": "正在复制 ISO 到 CD2 挂载目录",
+                        })
+                        last_update = time.time()
+        except Exception:
             remove_failed_cd2_transfer_target(final_path)
-        raise
-    update_active_progress("transfer_verify", final_path, {
-        "percent": 100.0,
-        "current": copied,
-        "total": total,
-        "stage_text": "转存写入完成，正在校验目标 ISO",
-    })
-    try:
-        final_size = final_path.stat().st_size
-        if final_size != total:
-            log(f"CloudDrive2转移大小校验失败: {final_size} != {total}")
-            remove_failed_cd2_transfer_target(final_path)
-            return False
-        if not validate_iso(final_path):
-            log(f"CloudDrive2目标 ISO 结构校验失败: {final_path}")
-            remove_failed_cd2_transfer_target(final_path)
-            return False
-    except Exception:
-        remove_failed_cd2_transfer_target(final_path)
-        raise
-    return True
-
-
-def finalize_cd2_transfer(target: Path, final_path: Path, total: int) -> bool:
-    if not final_path.exists():
-        log(f"CloudDrive2目标不存在: {final_path}")
-        return False
-    if final_path.stat().st_size != total:
-        log(f"CloudDrive2最终文件大小校验失败: {final_path.stat().st_size} != {total}")
+            raise
+    # Only the size is checked on the mount: reading the file back would make
+    # CD2 download it from the cloud again.
+    final_size = final_path.stat().st_size
+    if final_size != total:
+        log(f"CloudDrive2转移大小校验失败: {final_size} != {total}")
         remove_failed_cd2_transfer_target(final_path)
         return False
     update_active_progress("transfer_verify", final_path, {
-        "percent": 100.0,
-        "current": total,
-        "total": total,
-        "verified": True,
-        "stage_text": "目标文件大小校验通过，正在收尾",
+        "percent": 100.0, "current": copied, "total": total, "verified": True,
+        "stage_text": "写入完成，文件大小一致，等待 CD2 上传",
     })
-    log(f"CloudDrive2转移完成并校验通过，目标文件保留: {final_path}")
+    log(f"CloudDrive2转移完成，大小一致，目标文件保留: {final_path}")
     return True
 
 
@@ -5674,14 +5660,6 @@ def transfer_iso_to_mount(target: Path, cfg: Dict) -> Optional[Path]:
         if push_thread is not None and push_thread.is_alive() and same_listener and push_ready is not None and not push_ready.wait(8):
             log("CD2 PushMessage 尚未收到服务端首帧，保留本机 ISO，等待重试转存")
             return None
-    try:
-        source_valid = validate_iso(target)
-    except Exception as exc:
-        log(f"待转移 ISO 结构校验异常 {target}: {exc}")
-        return None
-    if not source_valid:
-        log(f"拒绝向 CloudDrive2 转存结构校验失败的 ISO: {target}")
-        return None
     target_dir = resolve_cd2_target_dir(cfg)
     if not target_dir:
         return None
@@ -5694,7 +5672,6 @@ def transfer_iso_to_mount(target: Path, cfg: Dict) -> Optional[Path]:
     total = target.stat().st_size
     final_path = target_dir / target.name
     if final_path.exists() and cd2_transfer_target_is_complete(target, final_path):
-        require_upload_allowed(cfg)
         try:
             if not cfg.get("cd2_wait_upload_complete", True):
                 target.unlink()
@@ -5718,9 +5695,6 @@ def transfer_iso_to_mount(target: Path, cfg: Dict) -> Optional[Path]:
     try:
         if not copy_iso_to_mount(target, final_path, total):
             return None
-        if not finalize_cd2_transfer(target, final_path, total):
-            return None
-        require_upload_allowed(cfg)
         if not cfg.get("cd2_wait_upload_complete", True):
             target.unlink()
             log(f"CloudDrive2 转存完成，删除本机输出 ISO: {target}")
@@ -5770,34 +5744,10 @@ def classify_existing_output_iso(target: Path, source_size: int) -> tuple[str, s
 
 
 def cd2_transfer_target_is_complete(source: Path, final_path: Path) -> bool:
-    """确认 CD2 同名文件是完整转存的同一份 ISO。"""
+    """Same name already in the CD2 target dir: the same ISO if the size matches."""
     try:
-        if not source.is_file() or not final_path.is_file():
-            return False
-        source_stat = source.stat()
-        final_stat = final_path.stat()
-        source_size = source_stat.st_size
-        final_size = final_stat.st_size
+        return source.is_file() and final_path.is_file() and 0 < source.stat().st_size == final_path.stat().st_size
     except OSError:
-        return False
-    if source_size <= 0 or source_size != final_size:
-        return False
-    try:
-        with source.open("rb") as source_file, final_path.open("rb") as final_file:
-            while True:
-                source_block = source_file.read(8 * 1024 * 1024)
-                final_block = final_file.read(8 * 1024 * 1024)
-                if source_block != final_block:
-                    return False
-                if not source_block:
-                    break
-        for path, initial in ((source, source_stat), (final_path, final_stat)):
-            current = path.stat()
-            if (current.st_size, current.st_mtime_ns, current.st_ctime_ns, current.st_ino) != (initial.st_size, initial.st_mtime_ns, initial.st_ctime_ns, initial.st_ino):
-                return False
-        return validate_iso(final_path)
-    except Exception as exc:
-        log(f"CD2 同名目标 ISO 校验失败 {final_path}: {exc}")
         return False
 
 
@@ -6284,7 +6234,6 @@ def _process_item(source: Path, cfg: Dict, ignore_cd2_tasks: bool = False) -> No
             existing_target = target_dir / target.name if target_dir else None
             if existing_target and existing_target.exists():
                 if cd2_transfer_target_is_complete(target, existing_target):
-                    require_upload_allowed(cfg)
                     final_target = existing_target
                     existing_upload = find_upload_for_path(upload_map, existing_target, cfg)
                     cd2_upload_already_done = bool(existing_upload and cd2_upload_done(existing_upload))
@@ -6313,7 +6262,6 @@ def _process_item(source: Path, cfg: Dict, ignore_cd2_tasks: bool = False) -> No
                     record_transfer_failure(source, target, source_size, transfer_finished_at)
                     return
                 final_target = moved_target
-                require_upload_allowed(cfg)
             else:
                 transfer_started_at = now()
                 transfer_finished_at = transfer_started_at
@@ -6321,8 +6269,6 @@ def _process_item(source: Path, cfg: Dict, ignore_cd2_tasks: bool = False) -> No
             transfer_started_at = None
             transfer_finished_at = None
 
-        if cfg.get("cd2_transfer_enabled"):
-            require_upload_allowed(cfg)
         if not source_guard_matches(source, source_guard):
             record_pack_failure(source, "源目录在转存期间发生变化，已保留源目录和本机 ISO，请人工核对", "source_changed")
             return
@@ -6350,6 +6296,15 @@ def _process_item(source: Path, cfg: Dict, ignore_cd2_tasks: bool = False) -> No
         record_upload_window_wait(source, target, source_size, str(exc))
     except Exception as exc:
         record_unexpected_process_error(source, partial, exc)
+
+
+def previous_upload_pending(cfg: Dict) -> Optional[str]:
+    """One ISO at a time: the next disc waits until CD2 confirms the last upload finished."""
+    if not (cfg.get("cd2_transfer_enabled") and cfg.get("cd2_wait_upload_complete")):
+        return None
+    with lock:
+        return next((str(item.get("target") or source) for source, item in state.get("items", {}).items()
+                     if item.get("status") == "waiting_cd2_upload"), None)
 
 
 def scanner_loop() -> None:
@@ -6472,6 +6427,11 @@ def scan_once(cfg: Dict) -> None:
 
         with lock:
             ready = state["items"].get(key, {}).get("status") == "ready" and state.get("active") is None
+            blocking = previous_upload_pending(cfg) if ready else None
+            if blocking:
+                state["items"][key]["error"] = f"等上一个 ISO 上传完成：{Path(blocking).name}"
+                save_state_locked()
+                ready = False
         if ready:
             process_item(candidate, cfg)
             break
@@ -6537,7 +6497,6 @@ def ordered_visible_items(items: Dict, active: Optional[Dict] = None):
 
 def ui_safe_config(cfg: Dict) -> Dict:
     safe_cfg = sanitize_config(cfg)
-    safe_cfg["cd2_upload_pause_windows_text"] = pause_windows_text(cfg.get("cd2_upload_pause_windows") or [])
     safe_cfg["cd2_path_aliases_text"] = cd2_path_aliases_to_text(cfg)
     safe_cfg["cd2_remote_source_dirs_text"] = cd2_remote_source_dirs_to_text(cfg)
     safe_cfg["cd2_pull_guard_enabled"] = cd2_pull_disabled()
@@ -7433,10 +7392,25 @@ def set_cd2_push_status(**updates) -> None:
         save_state_locked()
 
 
+CD2_FILE_CHANGE_DELAY_SECONDS = 60
+
+
+def cd2_push_path_is_watched(path: str, cfg: Dict) -> bool:
+    """File changes worth a cloud refresh: our pull destination and remote source dirs.
+
+    Changes elsewhere (NAS rapid uploads, our own target dir) must not make
+    this service list cloud directories.
+    """
+    roots = cd2_remote_source_roots(cfg) + [cd2_pull_dest_dir_from_cfg(cfg)]
+    return any(root and remote_path_under(path, root) for root in roots)
+
+
 def schedule_cd2_push_recheck(cfg: Dict, event: Dict) -> None:
     global cd2_push_scan_timer
     kind = "files" if event.get("type") == "FILE_SYSTEM_CHANGE" else "tasks"
     path = event.get("path") or event.get("new_path") or ""
+    if kind == "files" and not cd2_push_path_is_watched(path, cfg):
+        return
     with cd2_push_lock:
         if cd2_push_scan_timer is not None and cd2_push_scan_timer.is_alive():
             return
@@ -7456,7 +7430,8 @@ def schedule_cd2_push_recheck(cfg: Dict, event: Dict) -> None:
             except Exception as exc:
                 log(f"CD2 PushMessage 复查失败: {cd2_error_message(exc)}")
 
-        cd2_push_scan_timer = threading.Timer(1.0, run_recheck)
+        # A burst of file changes (a disc being pulled) becomes one check.
+        cd2_push_scan_timer = threading.Timer(CD2_FILE_CHANGE_DELAY_SECONDS if kind == "files" else 1.0, run_recheck)
         cd2_push_scan_timer.daemon = True
         cd2_push_scan_timer.start()
 
@@ -7961,12 +7936,6 @@ def finish_recovered_iso(source: Optional[Path], target: Path, cfg: Dict, active
     transfer = recover_iso_transfer(source, target, cfg, active, source_size)
     if not transfer.ok:
         return True
-    if cfg.get("cd2_transfer_enabled"):
-        try:
-            require_upload_allowed(cfg)
-        except UploadPaused as exc:
-            record_upload_window_wait(source, target, source_size, str(exc))
-            return True
 
     if not source_guard_matches(source, source_guard):
         record_pack_failure(source, "源目录在恢复转存期间发生变化，已保留源目录和 ISO", "source_changed")
@@ -8476,7 +8445,7 @@ def api_cd2_upload_control():
         cfg["cd2_upload_manual_until"] = ""
     save_config(cfg)
     control = reconcile_upload_control(cfg)
-    message = "已阻止本项目向 CD2 转存，正在持续确认 CD2 全部上传任务暂停" if control["effective_paused"] else "已解除手动暂停；仅恢复本服务暂停的任务，仍受每日窗口约束"
+    message = "本软件的上传已暂停" if control["effective_paused"] else "已解除手动暂停，仍会避开网盘秒传时段"
     return jsonify({"ok": True, "message": message, "upload_control": control})
 
 
@@ -8491,10 +8460,11 @@ def settings():
     cfg["output_dir"] = request.form.get("output_dir", cfg["output_dir"]).strip()
     try:
         cfg["scan_interval_seconds"] = parse_int_form("scan_interval_seconds", cfg["scan_interval_seconds"], minimum=5)
-        cfg["cd2_upload_pause_windows"] = parse_pause_windows(request.form.get("cd2_upload_pause_windows_text", pause_windows_text(cfg.get("cd2_upload_pause_windows") or [])))
         cfg["cd2_upload_schedule_enabled"] = "cd2_upload_schedule_enabled" in request.form
-        if cfg["cd2_upload_schedule_enabled"] and not cfg["cd2_upload_pause_windows"]:
-            raise ValueError("启用定时暂停时，请至少填写一个每日暂停窗口")
+        cfg["cd2_upload_rapid_interval_hours"], cfg["cd2_upload_safe_gap_hours"] = parse_rapid_schedule(
+            request.form.get("cd2_upload_rapid_interval_hours", cfg.get("cd2_upload_rapid_interval_hours")),
+            request.form.get("cd2_upload_safe_gap_hours", cfg.get("cd2_upload_safe_gap_hours")),
+        )
         cfg["stable_seconds"] = parse_int_form("stable_seconds", cfg["stable_seconds"], minimum=30)
         cfg["min_free_space_gb"] = parse_int_form("min_free_space_gb", cfg["min_free_space_gb"], minimum=0)
         cfg["cd2_queue_poll_seconds"] = parse_int_form("cd2_queue_poll_seconds", cfg.get("cd2_queue_poll_seconds", 10), minimum=1)

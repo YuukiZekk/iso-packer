@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import app
+from test_support import setUpModule, tearDownModule  # noqa: F401
 
 
 class FakePullClient:
@@ -620,19 +621,18 @@ class RevisionRecoveryTests(unittest.TestCase):
             self.assertTrue(target.exists())
             self.assertTrue(existing_target.exists())
 
-    def test_same_size_different_iso_is_not_reused(self) -> None:
+    def test_existing_cd2_target_matches_by_size_without_reading_it(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)
             source = base / "local.iso"
             target = base / "remote.iso"
             source.write_bytes(b"A" * 8192)
+            target.write_bytes(b"B" * 8191)
+            with patch.object(Path, "open", side_effect=AssertionError("read file contents")),                  patch.object(app, "validate_iso", side_effect=AssertionError("read the mounted ISO")):
+                self.assertFalse(app.cd2_transfer_target_is_complete(source, target))
             target.write_bytes(b"B" * 8192)
-            app.validate_iso = lambda _path: True
-            self.assertFalse(app.cd2_transfer_target_is_complete(source, target))
-            self.assertTrue(source.exists())
-            self.assertEqual(target.read_bytes(), b"B" * 8192)
-            target.write_bytes(source.read_bytes())
-            self.assertTrue(app.cd2_transfer_target_is_complete(source, target))
+            with patch.object(Path, "open", side_effect=AssertionError("read file contents")):
+                self.assertTrue(app.cd2_transfer_target_is_complete(source, target))
 
     def test_same_name_different_iso_preserves_source_and_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -646,7 +646,7 @@ class RevisionRecoveryTests(unittest.TestCase):
             target = output_dir / f"{source.name}.iso"
             existing_target = cd2_dir / target.name
             target.write_bytes(b"new iso content")
-            existing_target.write_bytes(b"old iso content")
+            existing_target.write_bytes(b"older iso content")
             app.record_output_provenance(source, target)
             cfg = dict(app.DEFAULT_CONFIG)
             cfg.update({
@@ -664,7 +664,7 @@ class RevisionRecoveryTests(unittest.TestCase):
             self.assertEqual(app.state["items"][str(source)]["failure_code"], "target_exists")
             self.assertTrue(source.exists())
             self.assertEqual(target.read_bytes(), b"new iso content")
-            self.assertEqual(existing_target.read_bytes(), b"old iso content")
+            self.assertEqual(existing_target.read_bytes(), b"older iso content")
 
     def test_media_compare_does_not_follow_directory_link_outside_root(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -945,48 +945,6 @@ class RevisionRecoveryTests(unittest.TestCase):
 
             self.assertEqual(result, cd2_dir / target.name)
             self.assertTrue(result.exists())
-
-    def test_transfer_rejects_iso_when_source_validation_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir)
-            cd2_dir = base / "cd2"
-            cd2_dir.mkdir()
-            target = base / "Movie.2026.iso"
-            target.write_bytes(b"not-an-iso")
-            cfg = dict(app.DEFAULT_CONFIG)
-            cfg.update({
-                "cd2_transfer_enabled": True,
-                "cd2_require_mount": False,
-                "cd2_target_dir": str(cd2_dir),
-            })
-
-            app.validate_iso = lambda _target: False
-            result = app.transfer_iso_to_mount(target, cfg)
-
-            self.assertIsNone(result)
-            self.assertTrue(target.exists())
-            self.assertEqual(list(cd2_dir.iterdir()), [])
-
-    def test_transfer_removes_target_when_destination_iso_validation_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir)
-            cd2_dir = base / "cd2"
-            cd2_dir.mkdir()
-            target = base / "Movie.2026.iso"
-            target.write_bytes(b"valid-iso")
-            cfg = dict(app.DEFAULT_CONFIG)
-            cfg.update({
-                "cd2_transfer_enabled": True,
-                "cd2_require_mount": False,
-                "cd2_target_dir": str(cd2_dir),
-            })
-
-            app.validate_iso = lambda candidate: candidate == target
-            result = app.transfer_iso_to_mount(target, cfg)
-
-            self.assertIsNone(result)
-            self.assertTrue(target.exists())
-            self.assertFalse((cd2_dir / target.name).exists())
 
     def test_cd2_upload_queue_ignores_non_iso_paths(self) -> None:
         status = {"uploads": []}

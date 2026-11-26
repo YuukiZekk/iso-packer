@@ -280,8 +280,8 @@
     <details class="settings-card space-y-4" open>
         <summary class="settings-card-summary">
             <div>
-                <h3>上传暂停与每日窗口</h3>
-                <p class="mt-2 text-[11px] font-medium text-zinc-500">为本地上传预留时间，避免两地同时向 115 上传。所有时间按北京时间执行。</p>
+                <h3>上传暂停</h3>
+                <p class="mt-2 text-[11px] font-medium text-zinc-500">给 NAS 的网盘秒传留出时间，只暂停本软件自己的上传。</p>
             </div>
             <span class="settings-toggle"><span class="when-closed">展开</span><span class="when-open">收起</span></span>
         </summary>
@@ -290,20 +290,18 @@
             <div data-upload-schedule class="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/50 p-4">
                 <label class="flex cursor-pointer items-start gap-3">
                     <input type="checkbox" name="cd2_upload_schedule_enabled" {% if config.cd2_upload_schedule_enabled %}checked{% endif %} class="mt-0.5 h-4 w-4 rounded border-zinc-200 accent-zinc-900">
-                    <span><span class="block text-xs font-bold text-zinc-800">启用每日暂停窗口</span><span class="mt-1 block text-[11px] leading-5 text-zinc-500">默认关闭。窗口内暂停 CD2 全部上传，窗口外仅恢复本服务暂停的任务；手动暂停优先。</span></span>
+                    <span><span class="block text-xs font-bold text-zinc-800">避开网盘秒传时段</span><span class="mt-1 block text-[11px] leading-5 text-zinc-500">从 0 点起，每隔“网盘秒传间隔”就有一次秒传；每次开始后的“安全间隔”内，本软件的上传暂停。</span></span>
                 </label>
-                <p class="text-[11px] leading-5 text-zinc-500">可添加多个自定义窗口，例如跨午夜的 23:30–次日 00:20。开始时间包含，结束时间不包含；请自行填写，不预设固定时刻。</p>
-                <div data-upload-window-rows class="space-y-2"></div>
-                <div class="flex flex-wrap items-center gap-3">
-                    <button type="button" data-upload-window-add class="min-h-10 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-bold text-zinc-700 hover:bg-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 focus:ring-offset-2">添加暂停窗口</button>
-                    <span class="text-[10px] text-zinc-500">北京时间 · Asia/Shanghai</span>
+                <div class="grid grid-cols-2 gap-3">
+                    <label class="block text-[11px] font-semibold text-zinc-700">网盘秒传间隔（小时）
+                        <input type="number" name="cd2_upload_rapid_interval_hours" min="1" max="24" step="1" required value="{{ config.cd2_upload_rapid_interval_hours }}" class="mt-1 block min-h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs">
+                    </label>
+                    <label class="block text-[11px] font-semibold text-zinc-700">安全间隔（小时）
+                        <input type="number" name="cd2_upload_safe_gap_hours" min="1" max="23" step="1" required value="{{ config.cd2_upload_safe_gap_hours }}" class="mt-1 block min-h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs">
+                    </label>
                 </div>
-                <label class="block text-[11px] font-semibold text-zinc-600" data-upload-windows-fallback>
-                    每日暂停窗口（每行 HH:MM-HH:MM）
-                    <textarea name="cd2_upload_pause_windows_text" rows="3" class="mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs">{% for window in config.cd2_upload_pause_windows or [] %}{{ window.start }}-{{ window.end }}{{ '\n' if not loop.last else '' }}{% endfor %}</textarea>
-                </label>
-                <p data-upload-window-error role="alert" class="hidden text-[11px] font-bold text-red-700"></p>
-                <p class="text-[11px] font-semibold text-zinc-500">每日窗口的修改需要点击页面底部“安全保存配置”后生效。</p>
+                <p data-upload-schedule-preview class="text-[11px] leading-5 text-zinc-600"></p>
+                <p class="text-[11px] font-semibold text-zinc-500">北京时间。修改后点页面底部“安全保存配置”生效。</p>
             </div>
         </div>
     </details>

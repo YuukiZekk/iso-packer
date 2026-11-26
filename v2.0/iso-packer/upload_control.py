@@ -1,4 +1,9 @@
-"""Daily upload pause windows, always evaluated in current Beijing time."""
+"""Upload pause schedule, always evaluated in current Beijing time.
+
+The NAS runs its rapid-upload job every N hours starting at 00:00 (cron
+``0 */N * * *``). This service keeps its own uploads paused for a safe gap
+after each of those start times.
+"""
 from __future__ import annotations
 
 import re
@@ -12,44 +17,21 @@ def beijing_now():
     return datetime.now(BEIJING)
 
 
-def parse_pause_windows(value):
-    if value is None or value == "":
-        return []
-    if isinstance(value, str):
-        raw = []
-        for line in value.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            match = re.fullmatch(r"(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})", line)
-            if not match:
-                raise ValueError("暂停窗口每行使用 HH:MM-HH:MM，例如 23:30-00:45")
-            raw.append({"start": match[1], "end": match[2]})
-    elif isinstance(value, list):
-        raw = value
-    else:
-        raise ValueError("暂停窗口必须是列表或每行一个时间段")
-    if len(raw) > 48:
-        raise ValueError("每天最多设置 48 个暂停窗口")
-    result = []
-    for item in raw:
-        if not isinstance(item, dict):
-            raise ValueError("暂停窗口需要开始和结束时间")
-        start, end = str(item.get("start") or ""), str(item.get("end") or "")
-        for text in (start, end):
-            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", text):
-                raise ValueError("暂停时间应为 00:00 到 23:59 之间的 HH:MM")
-        if start == end:
-            raise ValueError("暂停窗口开始和结束时间不能相同")
-        window = {"start": start, "end": end}
-        if window not in result:
-            result.append(window)
-    return result
+def parse_rapid_schedule(interval_hours, gap_hours):
+    try:
+        interval, gap = int(interval_hours), int(gap_hours)
+    except (TypeError, ValueError):
+        raise ValueError("网盘秒传间隔和安全间隔请填写整数小时") from None
+    if not 1 <= interval <= 24:
+        raise ValueError("网盘秒传间隔应为 1 到 24 小时")
+    if not 1 <= gap < interval:
+        raise ValueError("安全间隔应至少 1 小时，并且小于网盘秒传间隔")
+    return interval, gap
 
 
-def pause_windows_text(windows):
-    return "\n".join(f"{item['start']}-{item['end']}" for item in parse_pause_windows(windows))
-
+def rapid_pause_windows(interval_hours, gap_hours):
+    interval, gap = parse_rapid_schedule(interval_hours, gap_hours)
+    return [{"start": f"{hour:02d}:00", "end": f"{(hour + gap) % 24:02d}:00"} for hour in range(0, 24, interval)]
 
 def parse_manual_until(value, *, current=None, future_required=True):
     if not value:
@@ -70,8 +52,8 @@ def parse_manual_until(value, *, current=None, future_required=True):
 
 def upload_control_status(cfg, *, current=None):
     current = (current or beijing_now()).astimezone(BEIJING)
-    windows = parse_pause_windows(cfg.get("cd2_upload_pause_windows") or [])
     enabled = bool(cfg.get("cd2_upload_schedule_enabled"))
+    windows = rapid_pause_windows(cfg.get("cd2_upload_rapid_interval_hours", 6), cfg.get("cd2_upload_safe_gap_hours", 2)) if enabled else []
     until = parse_manual_until(cfg.get("cd2_upload_manual_until"), future_required=False)
 
     def scheduled(at):
@@ -112,5 +94,5 @@ def upload_control_status(cfg, *, current=None):
         "schedule_enabled": enabled, "windows": windows,
         "timezone": TIMEZONE_NAME, "reason": reason,
         "next_transition": next_transition.isoformat(timespec="seconds") if next_transition else None,
-        "scope": "all_cd2_uploads",
+        "scope": "own_uploads",
     }
